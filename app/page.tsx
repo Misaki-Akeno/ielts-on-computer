@@ -1,59 +1,34 @@
 import Link from "next/link";
+import { StartLayout } from "@/components/setup/StartLayout";
 
-const CARDS = [
-  {
-    href: "/setup/listening",
-    title: "Listening",
-    detail: "4 parts · 40 questions · ~34 minutes",
-    blurb:
-      "Recordings play straight through, one part after another. They cannot be paused, rewound or replayed.",
-  },
-  {
-    href: "/setup/reading",
-    title: "Reading",
-    detail: "3 passages · 40 questions · 60 minutes",
-    blurb:
-      "Passage on the left, questions on the right. Highlight text and make notes as you read.",
-  },
+const SECTIONS = [
+  { type: "Listening", href: "/setup/listening" },
+  { type: "Reading", href: "/setup/reading" },
 ] as const;
 
 export default function Home() {
   return (
-    <main className="mx-auto flex min-h-dvh max-w-4xl flex-col justify-center px-6 py-16">
-      <header className="mb-10">
-        <h1 className="text-3xl font-bold tracking-tight">IELTS on computer</h1>
-        <p className="mt-2 text-[var(--muted)]">
-          A practice harness that mirrors the real test player. Choose a test, load your question
-          and answer files, then sit it under exam conditions.
+    <StartLayout>
+      <header className="mb-8 pt-2 sm:mb-10 sm:pt-5">
+        <h1 className="font-serif text-4xl leading-none tracking-tight sm:text-6xl">Choose a section</h1>
+        <p className="mt-4 max-w-lg leading-relaxed text-muted">
+          Take a timed test or practise one question at a time.
         </p>
       </header>
-
-      <div className="grid gap-5 sm:grid-cols-2">
-        {CARDS.map((card) => (
+      <div className="grid gap-3 sm:grid-cols-2 sm:gap-5">
+        {SECTIONS.map(({ type, href }) => (
           <Link
-            key={card.href}
-            href={card.href}
-            className="group flex flex-col rounded-lg border border-[var(--border)] bg-[var(--bg-panel)] p-6 transition-colors hover:border-[var(--border-strong)]"
+            key={type}
+            href={href}
+            className="group flex min-h-28 items-center justify-between gap-3 rounded-2xl border border-edge bg-bg px-5 py-5 transition-colors hover:border-accent sm:min-h-36 sm:px-7"
           >
-            <h2 className="text-xl font-semibold">{card.title}</h2>
-            <p className="mt-1 text-sm font-medium text-[var(--muted)]">{card.detail}</p>
-            <p className="mt-4 flex-1 text-sm leading-relaxed">{card.blurb}</p>
-            <span className="mt-5 inline-flex items-center gap-1.5 text-sm font-semibold text-[var(--accent)]">
-              Load a test
-              <span aria-hidden className="transition-transform group-hover:translate-x-0.5">
-                →
-              </span>
+            <span className="font-serif text-2xl tracking-tight sm:text-3xl">{type}</span>
+            <span aria-hidden className="rounded-full bg-panel px-3 py-1.5 text-lg text-accent transition-colors group-hover:bg-accent group-hover:text-accent-fg">
+              →
             </span>
           </Link>
         ))}
       </div>
-
-      <p className="mt-10 text-sm text-[var(--muted)]">
-        Question and answer files are plain JSON. See{" "}
-        <code className="rounded bg-[var(--bg-panel)] px-1.5 py-0.5">docs/FORMAT.md</code> for the
-        spec, and <code className="rounded bg-[var(--bg-panel)] px-1.5 py-0.5">samples/</code> for
-        two complete Cambridge tests you can use as templates.
-      </p>
-    </main>
+    </StartLayout>
   );
 }

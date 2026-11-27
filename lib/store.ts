@@ -18,7 +18,6 @@ type Session = {
   endsAt: number | null;
   practice?: {
     returnTo: string;
-    imported?: { test: Test; key: AnswerKey; questionsFile: string; answersFile: string };
   };
   responses: ResponseMap;
   flagged: number[];

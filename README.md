@@ -33,8 +33,8 @@ This project closes that gap. The interface is modelled directly on the official
 feature by feature, down to the three contrast modes and the moment the screen changes colour with
 one minute remaining.
 
-Everything runs locally in your browser. There is no backend, no account, and nothing is uploaded
-anywhere — your question files are read with the File API and never leave the machine.
+The test runs in your browser. Your local question and answer files are served from your course
+library, and your responses stay in the browser session.
 
 ---
 
@@ -57,22 +57,18 @@ Open <http://localhost:3000>.
 ### Taking a test
 
 1. Choose **Listening** or **Reading**.
-2. Load a questions file and an answers file — drag and drop, browse, or paste the JSON. Both are
-   validated immediately, with errors reported by path (`parts[1].groups[0].questions[3]: …`).
-   For Listening, every recording is fetched and buffered before the test can begin.
-3. Press **Start test**. The app enters fullscreen, the clock starts, and Listening audio begins.
-4. When the time runs out — or when you submit early — you get a band score, a per-part breakdown,
-   and a question-by-question review.
+2. Choose a course, test and practice mode. For Listening, the recordings are checked before the
+   test can begin.
+3. Press **Start test** for a timed, fullscreen exam or **Start practice** for untimed practice.
+4. Submit to see the answer review. Timed tests also show your band score and a per-part breakdown.
 
-Try it immediately with the bundled demo — the setup screen offers to load it for you, or grab the
-files directly:
+The Reading setup offers a 12-question demo when you have yet to register a Reading course. Its
+files are available as examples:
 
 ```
 public/samples/demo-reading.questions.json
 public/samples/demo-reading.answers.json
 ```
-
-A complete 12-question Reading test that exercises every supported question type.
 
 ### Course library and single-question practice
 
@@ -196,7 +192,7 @@ app/                    Routes: home, setup/[type], test, results
 components/
   questions/            One component per group type, plus the {{n}} body renderer
   test/                 Timer, nav bar, options menu, audio runner, passage, notes, split pane
-  setup/                Upload, validation display, audio preflight
+  setup/                Course selection, practice mode, audio preflight
   results/              Score, per-part breakdown, answer review
 lib/
   schema.ts             Zod schemas — the single source of truth for the file format

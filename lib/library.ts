@@ -20,21 +20,33 @@ const CatalogSchema = z.object({
 export type Course = z.infer<typeof CourseSchema>;
 export type LibraryTest = z.infer<typeof LibraryTestSchema>;
 
+const READING_DEMO: Course = {
+  id: "@reading-demo",
+  title: "IELTS Reading demo",
+  tests: [{ id: "demo-reading", label: "Demo test", type: "reading" }],
+};
+
 export async function loadCatalog(signal: AbortSignal): Promise<Course[]> {
   const response = await fetch("/local-library/catalog.json", { signal, cache: "no-store" });
-  if (response.status === 404) return [];
+  if (response.status === 404) return [READING_DEMO];
   if (!response.ok) throw new Error("Could not load the course library.");
   const catalog = CatalogSchema.safeParse(await response.json());
   if (!catalog.success) throw new Error("The course library catalog is invalid.");
-  return catalog.data.courses;
+  const courses = catalog.data.courses;
+  return courses.some((course) => course.tests.some((test) => test.type === "reading"))
+    ? courses
+    : [...courses, READING_DEMO];
 }
 
 export async function loadLibraryTest(course: string, test: string, signal: AbortSignal) {
+  const directory = course === READING_DEMO.id && test === READING_DEMO.tests[0].id
+    ? "/samples/"
+    : "/local-library/" + course + "/";
   async function read(kind: "questions" | "answers") {
     const filename = test + "." + kind + ".json";
-    const response = await fetch("/local-library/" + course + "/" + filename, { signal, cache: "no-store" });
+    const response = await fetch(directory + filename, { signal, cache: "no-store" });
     if (!response.ok) throw new Error("Could not load the " + kind + " file.");
-    return { filename, text: await response.text() };
+    return response.text();
   }
   const [questions, answers] = await Promise.all([read("questions"), read("answers")]);
   return { questions, answers };
