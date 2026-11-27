@@ -85,6 +85,7 @@ export function TestScreen() {
     test.parts.find((p) => p.part === session.activePart) ?? test.parts[0];
   const warning = !practice && remaining <= WARNING_AT;
   const practiceNumbers = practice ? activePart.groups.flatMap(groupQuestionNumbers) : [];
+  const wideQuestions = activePart.groups.some((group) => group.body?.kind === "table");
 
   const questionsPane = (
     <div ref={questionsRef} className="h-full overflow-y-auto px-6 py-5">
@@ -196,7 +197,9 @@ export function TestScreen() {
           />
         </div>
       ) : (
-        <div className="mx-auto min-h-0 w-full max-w-3xl flex-1">{questionsPane}</div>
+        <div className={"mx-auto min-h-0 w-full flex-1 " + (wideQuestions ? "max-w-5xl" : "max-w-3xl")}>
+          {questionsPane}
+        </div>
       )}
 
       {!practice && <NavBar test={test} onGoTo={goTo} />}

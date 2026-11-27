@@ -151,6 +151,63 @@ textarea::placeholder {
   color: var(--muted);
 }
 
+.answer-table-container {
+  container-type: inline-size;
+}
+
+.answer-table th,
+.answer-table td {
+  overflow-wrap: anywhere;
+}
+
+.answer-table__label {
+  display: none;
+}
+
+@container (width < 38rem) {
+  .answer-table--stackable {
+    display: block;
+  }
+
+  .answer-table--stackable thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+
+  .answer-table--stackable tbody {
+    display: grid;
+    gap: 0.875rem;
+  }
+
+  .answer-table--stackable tbody tr {
+    display: grid;
+    border: 1px solid var(--border);
+    border-radius: 0.5rem;
+  }
+
+  .answer-table--stackable td {
+    display: block;
+    padding: 0.625rem 0.875rem;
+    border: 0;
+  }
+
+  .answer-table--stackable td + td {
+    border-top: 1px solid var(--border);
+  }
+
+  .answer-table--stackable .answer-table__label {
+    display: block;
+    margin-bottom: 0.125rem;
+    color: var(--muted);
+    font-size: 0.8125rem;
+    font-weight: 600;
+  }
+}
+
 /* ---------------------------------------------------------------------------
    Annotations (video 3:12–4:16). Applied per word index — see lib/words.ts.
    --------------------------------------------------------------------------- */

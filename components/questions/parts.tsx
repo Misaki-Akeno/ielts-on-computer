@@ -94,9 +94,9 @@ export function GapInput({
   const answer = useTestStore((s) => s.answer);
 
   return (
-    <span className={inline ? "inline-flex items-baseline gap-1.5" : "flex items-baseline gap-2"}>
+    <span className={inline ? "inline-flex max-w-full items-baseline gap-1.5" : "flex items-baseline gap-2"}>
       {inline && (
-        <span className="rounded bg-[var(--bg-panel)] px-1.5 font-bold tabular-nums">{n}</span>
+        <span className="shrink-0 rounded bg-[var(--bg-panel)] px-1.5 font-bold tabular-nums">{n}</span>
       )}
       <input
         type="text"
@@ -106,7 +106,7 @@ export function GapInput({
         autoComplete="off"
         autoCorrect="off"
         spellCheck={false}
-        className="rounded px-2 py-1"
+        className="min-w-0 max-w-full rounded px-2 py-1"
         style={{ width: width ?? (inline ? "10rem" : "18rem") }}
       />
     </span>

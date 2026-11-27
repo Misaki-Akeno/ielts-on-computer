@@ -56,15 +56,22 @@ export function BodyBlock({ body }: { body: Body }) {
         </div>
       );
 
-    case "table":
+    case "table": {
+      const columns = body.rows.reduce((count, row) => Math.max(count, row.length), body.headers.length);
+      const stackable = body.headers.every((header) => !/\{\{\d+\}\}/.test(header));
       return (
-        <div className="overflow-x-auto">
-          <table className="w-full border-collapse text-left">
-            <thead>
-              <tr>
+        <div className="answer-table-container">
+          <table
+            role="table"
+            className={"answer-table w-full table-fixed border-collapse text-left" + (stackable ? " answer-table--stackable" : "")}
+          >
+            {columns > body.headers.length && <colgroup><col span={columns} /></colgroup>}
+            <thead role="rowgroup">
+              <tr role="row">
                 {body.headers.map((h, i) => (
                   <th
                     key={i}
+                    role="columnheader"
                     scope="col"
                     className="border border-[var(--border-strong)] bg-[var(--bg-panel)] px-3 py-2 font-bold"
                   >
@@ -73,14 +80,20 @@ export function BodyBlock({ body }: { body: Body }) {
                 ))}
               </tr>
             </thead>
-            <tbody>
+            <tbody role="rowgroup">
               {body.rows.map((row, r) => (
-                <tr key={r}>
+                <tr key={r} role="row">
                   {row.map((cell, c) => (
                     <td
                       key={c}
-                      className="border border-[var(--border)] px-3 py-2 align-top leading-loose"
+                      role="cell"
+                      className="border border-[var(--border)] px-3 py-3 align-top leading-relaxed"
                     >
+                      {stackable && body.headers[c] && (
+                        <span className="answer-table__label" aria-hidden="true">
+                          {body.headers[c]}
+                        </span>
+                      )}
                       <Interpolated text={cell} />
                     </td>
                   ))}
@@ -90,6 +103,7 @@ export function BodyBlock({ body }: { body: Body }) {
           </table>
         </div>
       );
+    }
   }
 }
 
