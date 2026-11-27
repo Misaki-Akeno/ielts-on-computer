@@ -74,6 +74,26 @@ public/samples/demo-reading.answers.json
 
 A complete 12-question Reading test that exercises every supported question type.
 
+### Course library and single-question practice
+
+Register a folder of your own question and answer JSON pairs once to access it from the Listening
+and Reading setup pages.
+
+    npm run library:add -- my-course "My IELTS course" local-data/my-course
+
+Use matching filenames such as test-1-reading.questions.json and test-1-reading.answers.json.
+Listening URLs still need to point to available recordings. For example, put your MP3s under
+public/local-library/audio/ and use URLs starting with /local-library/audio/.
+
+Start or restart the local server after adding a course. The generated library lives in
+public/local-library/ and is ignored by Git. To serve your local library on this machine, run
+npm run dev -- --hostname 127.0.0.1.
+
+Choose **Full test** for the timed exam or **Single question** to work through a selected question
+without a timer. Single-question practice keeps the passage, shared notes or diagram and relevant
+recording. Listening recordings can be paused and replayed in this mode. Multiple-choice questions
+with linked answer numbers are practised together.
+
 ---
 
 ## What it reproduces

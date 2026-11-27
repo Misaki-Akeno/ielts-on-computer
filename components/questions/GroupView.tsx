@@ -1,5 +1,6 @@
 "use client";
 
+import Image from "next/image";
 import type { Group } from "@/lib/schema";
 import { NO_SELECTION, useTestStore } from "@/lib/store";
 import { BodyBlock } from "./BodyBlock";
@@ -13,12 +14,23 @@ export function GroupView({ group }: { group: Group }) {
     <section className="border-t border-[var(--border)] py-6 first:border-t-0">
       <Instructions text={group.instructions} />
       {group.intro && <p className="mb-4 font-semibold leading-relaxed">{group.intro}</p>}
+      {group.image && (
+        <Image
+          src={group.image.src}
+          alt={group.image.alt}
+          width={group.image.width}
+          height={group.image.height}
+          unoptimized
+          className="mb-5 h-auto max-w-full"
+        />
+      )}
       <GroupBody group={group} />
     </section>
   );
 }
 
 function GroupBody({ group }: { group: Group }) {
+  const practice = useTestStore((s) => Boolean(s.session?.practice));
   switch (group.type) {
     case "mcq":
       return (
@@ -78,7 +90,7 @@ function GroupBody({ group }: { group: Group }) {
               </QuestionShell>
             ) : null,
           )}
-          {group.body && (
+          {group.body && !practice && (
             <div className="mt-4 flex flex-wrap items-center gap-1">
               <span className="mr-1 text-sm text-[var(--muted)]">Flag:</span>
               {group.questions.map((q) => (

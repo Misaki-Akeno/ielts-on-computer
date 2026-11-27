@@ -7,8 +7,10 @@ export const LETTERS = "ABCDEFGHIJKLMNOP".split("");
 /** The flag control described at video 1:03–1:26. */
 export function FlagButton({ n }: { n: number }) {
   const flagged = useTestStore((s) => s.session?.flagged.includes(n) ?? false);
+  const practice = useTestStore((s) => Boolean(s.session?.practice));
   const toggleFlag = useTestStore((s) => s.toggleFlag);
 
+  if (practice) return null;
   return (
     <button
       type="button"

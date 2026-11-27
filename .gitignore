@@ -42,3 +42,7 @@ next-env.d.ts
 
 # Local-only reference material (copyrighted Cambridge test content)
 /samples_old
+/local-data/
+/public/local-library/
+/public/cambridge-20/
+/scripts/import_cambridge20.py

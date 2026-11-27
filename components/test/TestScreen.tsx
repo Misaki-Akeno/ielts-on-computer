@@ -1,11 +1,13 @@
 "use client";
 
+import Link from "next/link";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { NO_RESPONSES, useTestStore } from "@/lib/store";
 import { useCountdown, formatClock } from "@/lib/useTimer";
 import { useFullscreen } from "@/lib/useFullscreen";
 import { answeredSet, navEntries } from "@/lib/progress";
+import { groupQuestionNumbers } from "@/lib/schema";
 import { GroupView } from "@/components/questions/GroupView";
 import { AudioRunner, VolumeControl } from "./AudioRunner";
 import { Modal } from "./Modal";
@@ -34,16 +36,17 @@ export function TestScreen() {
   const questionsRef = useRef<HTMLDivElement>(null);
 
   const test = session?.test ?? null;
+  const practice = session?.practice;
 
   // Fullscreen is requested from the Start click's gesture, which is still
   // live during this first mount.
   const entered = useRef(false);
   useEffect(() => {
-    if (test && !entered.current) {
+    if (test && !practice && !entered.current) {
       entered.current = true;
       void enter();
     }
-  }, [test, enter]);
+  }, [test, practice, enter]);
 
   const onExpire = useCallback(() => submit("time"), [submit]);
   const remaining = useCountdown(session?.endsAt ?? null, onExpire);
@@ -80,11 +83,12 @@ export function TestScreen() {
 
   const activePart =
     test.parts.find((p) => p.part === session.activePart) ?? test.parts[0];
-  const warning = remaining <= WARNING_AT;
+  const warning = !practice && remaining <= WARNING_AT;
+  const practiceNumbers = practice ? activePart.groups.flatMap(groupQuestionNumbers) : [];
 
   const questionsPane = (
     <div ref={questionsRef} className="h-full overflow-y-auto px-6 py-5">
-      {activePart.instructions && (
+      {activePart.instructions && !practice && (
         <div className="mb-5 whitespace-pre-line border border-[var(--border-strong)] bg-[var(--bg-panel)] px-4 py-3 font-medium leading-relaxed">
           {activePart.instructions}
         </div>
@@ -106,31 +110,51 @@ export function TestScreen() {
           color: warning ? "var(--warn-fg)" : "inherit",
         }}
       >
-        <h1 className="min-w-0 truncate text-sm font-semibold">{test.title}</h1>
+        <div className="min-w-0">
+          {practice && (
+            <Link href={practice.returnTo} className="text-xs text-muted underline">
+              Choose another question
+            </Link>
+          )}
+          <h1 className="truncate text-sm font-semibold">{test.title}</h1>
+        </div>
 
         <div className="ml-auto flex items-center gap-3">
-          <div
-            role="timer"
-            aria-live={warning ? "assertive" : "off"}
-            className="tabular-nums"
-            title="Time remaining"
-          >
-            <span className="text-xs uppercase tracking-wide">
-              {warning ? "1 minute left" : "Time remaining"}
-            </span>{" "}
-            <span className="text-lg font-bold">{formatClock(remaining)}</span>
-          </div>
+          {practice ? (
+            <button
+              type="button"
+              disabled={unanswered > 0}
+              onClick={() => submit("manual")}
+              className="shrink-0 rounded bg-accent px-3 py-2 text-sm font-semibold text-accent-fg disabled:opacity-50"
+            >
+              {practiceNumbers.length > 1 ? "Check answers" : "Check answer"}
+            </button>
+          ) : (
+            <div
+              role="timer"
+              aria-live={warning ? "assertive" : "off"}
+              className="tabular-nums"
+              title="Time remaining"
+            >
+              <span className="text-xs uppercase tracking-wide">
+                {warning ? "1 minute left" : "Time remaining"}
+              </span>{" "}
+              <span className="text-lg font-bold">{formatClock(remaining)}</span>
+            </div>
+          )}
 
           {test.type === "reading" && <NotesButton onClick={() => setOpenNote(openNote ?? firstNoteId())} />}
 
-          <OptionsMenu
-            onShowInstructions={() => setShowInstructions(true)}
-            onSubmit={() => setConfirmSubmit(true)}
-          />
+          {!practice && (
+            <OptionsMenu
+              onShowInstructions={() => setShowInstructions(true)}
+              onSubmit={() => setConfirmSubmit(true)}
+            />
+          )}
         </div>
       </header>
 
-      {supported && !isFullscreen && (
+      {!practice && supported && !isFullscreen && (
         <div className="flex shrink-0 items-center justify-between gap-4 border-b border-[var(--border)] bg-[var(--warn-bg)] px-4 py-2 text-sm text-[var(--warn-fg)]">
           <span>You have left fullscreen. The timer is still running.</span>
           <button
@@ -143,11 +167,27 @@ export function TestScreen() {
         </div>
       )}
 
+      {practice && test.type === "listening" && (
+        <section aria-label="Listening recording" className="shrink-0 border-b border-edge bg-panel">
+          <div className="mx-auto max-w-3xl space-y-2 px-6 py-3">
+            {test.audio?.map((track) => (
+              <div key={track.url}>
+                <p className="mb-1 text-sm font-medium">
+                  {track.part === activePart.part ? "Part " + track.part + " recording" : "Full recording"}
+                </p>
+                <audio controls preload="metadata" src={track.url} className="w-full" />
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
+
       {test.type === "reading" && activePart.passage ? (
         <div className="flex min-h-0 flex-1">
           <SplitPane
             left={<Passage passage={activePart.passage} onOpenNote={setOpenNote} />}
             right={questionsPane}
+            stackOnMobile={Boolean(practice)}
           />
           <NotesPanel
             openId={openNote}
@@ -159,9 +199,9 @@ export function TestScreen() {
         <div className="mx-auto min-h-0 w-full max-w-3xl flex-1">{questionsPane}</div>
       )}
 
-      <NavBar test={test} onGoTo={goTo} />
+      {!practice && <NavBar test={test} onGoTo={goTo} />}
 
-      {test.type === "listening" && (
+      {!practice && test.type === "listening" && (
         <>
           <AudioRunner test={test} />
           <div className="pointer-events-auto fixed bottom-16 right-4 z-40">

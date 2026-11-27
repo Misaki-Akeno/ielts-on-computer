@@ -14,6 +14,8 @@ export function ResultsScreen() {
   const hydrated = useTestStore((s) => s.hydrated);
   const report = useTestStore((s) => s.report);
   const endedBy = useTestStore((s) => s.endedBy);
+  const practice = useTestStore((s) => s.session?.practice);
+  const type = useTestStore((s) => s.session?.test.type);
   const reset = useTestStore((s) => s.reset);
   const [filter, setFilter] = useState<Filter>("all");
 
@@ -33,18 +35,20 @@ export function ResultsScreen() {
   if (!report) return null;
 
   const wrong = report.total - report.raw;
-  const partLabel = report.parts.length === 3 ? "Passage" : "Part";
+  const partLabel = type === "reading" ? "Passage" : "Part";
 
   return (
     <main className="mx-auto max-w-4xl px-6 py-10">
       <header className="flex flex-wrap items-end justify-between gap-4">
         <div>
-          <h1 className="text-2xl font-bold">Results</h1>
-          <p className="mt-1 text-sm text-[var(--muted)]">
-            {endedBy === "time"
-              ? "Time expired and the test was submitted automatically."
-              : "Submitted early from the options menu."}
-          </p>
+          <h1 className="text-2xl font-bold">{practice ? "Practice results" : "Results"}</h1>
+          {!practice && (
+            <p className="mt-1 text-sm text-[var(--muted)]">
+              {endedBy === "time"
+                ? "Time expired and the test was submitted automatically."
+                : "Submitted early from the options menu."}
+            </p>
+          )}
         </div>
         <div className="no-print flex gap-3">
           <button
@@ -55,29 +59,29 @@ export function ResultsScreen() {
             Print / save PDF
           </button>
           <Link
-            href="/"
-            onClick={reset}
+            href={practice?.returnTo ?? "/"}
+            onClick={practice ? undefined : reset}
             className="rounded bg-[var(--accent)] px-4 py-2 text-sm font-semibold text-[var(--accent-fg)]"
           >
-            Back to home
+            {practice ? "Choose another question" : "Back to home"}
           </Link>
         </div>
       </header>
 
-      <section className="mt-6 grid gap-4 sm:grid-cols-3">
-        <Tile label="Band score" value={formatBand(report.band)} big />
-        <Tile label="Raw score" value={`${report.raw} / ${report.total}`} big />
-        <Tile label="Incorrect" value={String(wrong)} big />
+      <section className={"mt-6 grid gap-4 " + (practice ? "sm:max-w-64" : "sm:grid-cols-3")}>
+        {!practice && <Tile label="Band score" value={formatBand(report.band)} big />}
+        <Tile label={practice ? "Correct answers" : "Raw score"} value={report.raw + " / " + report.total} big />
+        {!practice && <Tile label="Incorrect" value={String(wrong)} big />}
       </section>
 
-      {!isStandardLength(report.total) && (
+      {!practice && !isStandardLength(report.total) && (
         <p className="mt-3 text-sm text-[var(--muted)]">
           This test has {report.total} questions rather than 40, so the raw score was scaled to 40
           before converting to a band. Treat the band as indicative.
         </p>
       )}
 
-      <section className="mt-6 rounded-lg border border-[var(--border)] p-4">
+      {!practice && <section className="mt-6 rounded-lg border border-[var(--border)] p-4">
         <h2 className="font-semibold">By {partLabel.toLowerCase()}</h2>
         <ul className="mt-3 space-y-2">
           {report.parts.map((p) => (
@@ -100,14 +104,14 @@ export function ResultsScreen() {
             </li>
           ))}
         </ul>
-      </section>
+      </section>}
 
       <AudioReplay />
 
       <section className="mt-8">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <h2 className="text-lg font-bold">Answer review</h2>
-          <div className="no-print flex gap-1 rounded border border-[var(--border)] p-0.5 text-sm">
+          {!practice && <div className="no-print flex gap-1 rounded border border-[var(--border)] p-0.5 text-sm">
             {(["all", "wrong"] as const).map((f) => (
               <button
                 key={f}
@@ -120,7 +124,7 @@ export function ResultsScreen() {
                 {f === "all" ? `All ${report.total}` : `Incorrect (${wrong})`}
               </button>
             ))}
-          </div>
+          </div>}
         </div>
 
         {shown.length === 0 ? (

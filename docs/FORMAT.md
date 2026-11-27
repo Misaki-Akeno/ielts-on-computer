@@ -75,6 +75,9 @@ Include `label` only when the questions refer to paragraphs by letter (matching 
 
 Six group types cover every IELTS question format. Each group carries its own `instructions`, and any group may add an `intro` (a line of bold text above the questions) or a `body` (see [Bodies](#bodies)).
 
+A group can show a diagram or map with `"image": { "src": "/maps/site.png", "alt": "Site map", "width": 900, "height": 700 }`.
+Use a file served by the app from `public/` and give its actual dimensions.
+
 ### `mcq` — multiple choice, one answer
 
 Options are auto-lettered **A, B, C, D…** in array order. The answer key uses the letter.

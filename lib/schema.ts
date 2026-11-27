@@ -51,6 +51,12 @@ const GroupBase = {
   /** Extra text shown above the questions (e.g. a scenario or heading). */
   intro: z.string().optional(),
   body: BodySchema.optional(),
+  image: z.object({
+    src: z.string().regex(/^\/(?!\/)[a-zA-Z0-9/_%.-]+$/),
+    alt: z.string().min(1),
+    width: z.number().int().positive(),
+    height: z.number().int().positive(),
+  }).optional(),
 };
 
 export const GroupSchema = z.discriminatedUnion("type", [

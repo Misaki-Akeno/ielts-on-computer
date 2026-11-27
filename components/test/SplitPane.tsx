@@ -7,9 +7,11 @@ import { useTestStore } from "@/lib/store";
 export function SplitPane({
   left,
   right,
+  stackOnMobile = false,
 }: {
   left: React.ReactNode;
   right: React.ReactNode;
+  stackOnMobile?: boolean;
 }) {
   const ratio = useTestStore((s) => s.splitRatio);
   const setSplitRatio = useTestStore((s) => s.setSplitRatio);
@@ -46,8 +48,8 @@ export function SplitPane({
   }, [apply]);
 
   return (
-    <div ref={containerRef} className="flex min-h-0 flex-1">
-      <div className="min-w-0 overflow-hidden" style={{ flexBasis: `${ratio * 100}%` }}>
+    <div ref={containerRef} className={"flex min-h-0 flex-1 " + (stackOnMobile ? "flex-col md:flex-row" : "")}>
+      <div className="min-h-0 min-w-0 overflow-hidden" style={{ flexBasis: `${ratio * 100}%` }}>
         {left}
       </div>
 
@@ -66,12 +68,13 @@ export function SplitPane({
           if (e.key === "ArrowLeft") setSplitRatio(Math.max(0.2, ratio - 0.02));
           if (e.key === "ArrowRight") setSplitRatio(Math.min(0.8, ratio + 0.02));
         }}
-        className="group w-2 shrink-0 cursor-col-resize bg-[var(--border)] hover:bg-[var(--border-strong)]"
+        className={"group w-2 shrink-0 cursor-col-resize bg-[var(--border)] hover:bg-[var(--border-strong)] "
+          + (stackOnMobile ? "hidden md:block" : "")}
       >
         <div className="mx-auto h-full w-px bg-[var(--bg-panel)] opacity-60" />
       </div>
 
-      <div className="min-w-0 flex-1 overflow-hidden">{right}</div>
+      <div className="min-h-0 min-w-0 flex-1 overflow-hidden">{right}</div>
     </div>
   );
 }

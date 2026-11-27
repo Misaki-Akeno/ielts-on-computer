@@ -14,8 +14,12 @@ export type Phase = "idle" | "running" | "finished";
 type Session = {
   test: Test;
   key: AnswerKey;
-  /** Wall-clock ms at which the test ends. Survives tab throttling. */
-  endsAt: number;
+  /** Wall-clock deadline for exams. Single-question practice is untimed. */
+  endsAt: number | null;
+  practice?: {
+    returnTo: string;
+    imported?: { test: Test; key: AnswerKey; questionsFile: string; answersFile: string };
+  };
   responses: ResponseMap;
   flagged: number[];
   highlights: Annotation[];
@@ -42,7 +46,7 @@ type State = {
   textSize: TextSize;
   splitRatio: number;
 
-  start: (test: Test, key: AnswerKey) => void;
+  start: (test: Test, key: AnswerKey, practice?: Session["practice"]) => void;
   answer: (n: number, value: string | string[] | undefined) => void;
   toggleFlag: (n: number) => void;
   setActivePart: (part: number) => void;
@@ -109,7 +113,7 @@ export function loadStoredSession(): Session | null {
     const raw = window.sessionStorage.getItem(SESSION_KEY);
     if (!raw) return null;
     const parsed = JSON.parse(raw) as Session;
-    if (parsed.endsAt <= Date.now()) return null;
+    if (parsed.endsAt !== null && parsed.endsAt <= Date.now()) return null;
     return parsed;
   } catch {
     return null;
@@ -137,11 +141,12 @@ export const useTestStore = create<State>((set, get) => ({
   textSize: "regular",
   splitRatio: 0.5,
 
-  start: (test, key) => {
+  start: (test, key, practice) => {
     const session: Session = {
       test,
       key,
-      endsAt: Date.now() + test.durationSeconds * 1000,
+      endsAt: practice ? null : Date.now() + test.durationSeconds * 1000,
+      practice,
       responses: {},
       flagged: [],
       highlights: [],
