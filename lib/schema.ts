@@ -26,9 +26,7 @@ const BodySchema = z.discriminatedUnion("kind", [
     kind: z.literal("notes"),
     heading: z.string().optional(),
     /** `indent: 0` is top level; 1 and 2 nest under the previous entry. */
-    items: z.array(
-      z.object({ text: z.string(), indent: z.number().int().min(0).max(3).default(0) }),
-    ),
+    items: z.array(z.object({ text: z.string(), indent: z.number().int().min(0).max(3).default(0) })),
   }),
   z.object({
     kind: z.literal("table"),
@@ -44,19 +42,21 @@ const QuestionRef = z.object({
   prompt: z.string().optional(),
 });
 
-const OptionList = z.array(z.string()).min(2);
+const OptionList = z.array(z.string().trim().min(1)).min(2).max(26);
 
 const GroupBase = {
   instructions: z.string().optional(),
   /** Extra text shown above the questions (e.g. a scenario or heading). */
   intro: z.string().optional(),
   body: BodySchema.optional(),
-  image: z.object({
-    src: z.string().regex(/^\/(?!\/)[a-zA-Z0-9/_%.-]+$/),
-    alt: z.string().min(1),
-    width: z.number().int().positive(),
-    height: z.number().int().positive(),
-  }).optional(),
+  image: z
+    .object({
+      src: z.string().regex(/^\/(?!\/)[a-zA-Z0-9/_%.-]+$/),
+      alt: z.string().min(1),
+      width: z.number().int().positive(),
+      height: z.number().int().positive(),
+    })
+    .optional(),
 };
 
 export const GroupSchema = z.discriminatedUnion("type", [
@@ -64,9 +64,7 @@ export const GroupSchema = z.discriminatedUnion("type", [
   z.object({
     ...GroupBase,
     type: z.literal("mcq"),
-    questions: z
-      .array(QuestionRef.extend({ prompt: z.string(), options: OptionList }))
-      .min(1),
+    questions: z.array(QuestionRef.extend({ prompt: z.string(), options: OptionList })).min(1),
   }),
 
   /** "Choose TWO letters, A–E" — one option bank, `pick` answers, `range` numbers. */
@@ -77,7 +75,7 @@ export const GroupSchema = z.discriminatedUnion("type", [
     options: OptionList,
     pick: z.number().int().min(2).max(5),
     /** Inclusive question-number range this group answers, e.g. [25, 26]. */
-    range: z.tuple([z.number().int().min(1), z.number().int().min(1)]),
+    range: z.tuple([z.number().int().min(1).max(200), z.number().int().min(1).max(200)]),
   }),
 
   /** Short text answers. Either standalone prompts or `{{n}}` gaps in `body`. */
@@ -102,17 +100,17 @@ export const GroupSchema = z.discriminatedUnion("type", [
   }),
 
   /**
-   * Shared option bank + one dropdown per item. Covers matching headings
+   * Shared bank for matching and drag-and-drop. Covers matching headings
    * (i–xi), matching sentence endings (A–G), and listening word banks.
    */
   z.object({
     ...GroupBase,
     type: z.literal("matching"),
     /** Bank entries. `key` is what goes in the answer file. */
-    options: z
-      .array(z.object({ key: z.string().min(1), text: z.string() }))
-      .min(2),
+    options: z.array(z.object({ key: z.string().min(1), text: z.string() })).min(2),
     optionsTitle: z.string().optional(),
+    layout: z.enum(["grid", "drag"]).optional(),
+    reusable: z.boolean().optional(),
     /** Worked examples shown but not answerable, e.g. "Paragraph F — vii". */
     examples: z.array(z.object({ prompt: z.string(), key: z.string() })).optional(),
     questions: z.array(QuestionRef.extend({ prompt: z.string() })).min(1),
@@ -124,9 +122,7 @@ export type GroupType = Group["type"];
 const PassageSchema = z.object({
   title: z.string(),
   subtitle: z.string().optional(),
-  paragraphs: z
-    .array(z.object({ label: z.string().optional(), text: z.string() }))
-    .min(1),
+  paragraphs: z.array(z.object({ label: z.string().optional(), text: z.string() })).min(1),
 });
 export type Passage = z.infer<typeof PassageSchema>;
 
@@ -144,23 +140,30 @@ export const TestSchema = z.object({
   formatVersion: z.literal(1),
   type: z.enum(TEST_TYPES),
   title: z.string().min(1),
-  /** Total test time. Listening 2040 (34 min), Academic Reading 3600 (60 min). */
+  /** Reading deadline or fallback listening duration before metadata loads. */
   durationSeconds: z.number().int().min(10).max(14400),
-  /** Shown by Options → Test instructions. */
+  /** Shown before a timed test and in Help. */
   instructions: z.string().optional(),
   /**
    * Listening only. Played back to back in array order with no gap, and with
    * no pause or seek control — exactly like the real test.
    */
   audio: z
-    .array(z.object({ part: z.number().int().min(1), url: z.string().min(1) }))
+    .array(
+      z.object({
+        part: z.number().int().min(1),
+        url: z.string().min(1),
+        endSeconds: z.number().positive().optional(),
+      }),
+    )
     .optional(),
   parts: z.array(PartSchema).min(1),
 });
 export type Test = z.infer<typeof TestSchema>;
 
 /** A single accepted answer, or a list of alternatives (any one is correct). */
-const AnswerValue = z.union([z.string(), z.array(z.string()).min(1)]);
+const AnswerText = z.string().trim().min(1);
+const AnswerValue = z.union([AnswerText, z.array(AnswerText).min(1)]);
 
 export const AnswerKeySchema = z.object({
   formatVersion: z.literal(1),
@@ -185,9 +188,7 @@ export function groupQuestionNumbers(group: Group): number[] {
 }
 
 export function testQuestionNumbers(test: Test): number[] {
-  return test.parts
-    .flatMap((p) => p.groups.flatMap(groupQuestionNumbers))
-    .sort((a, b) => a - b);
+  return test.parts.flatMap((p) => p.groups.flatMap(groupQuestionNumbers)).sort((a, b) => a - b);
 }
 
 /** Formats a Zod issue path as `parts[0] → groups[1] → questions[2].options`. */
@@ -206,9 +207,7 @@ export function formatZodIssues(error: z.ZodError): ValidationIssue[] {
   }));
 }
 
-export type ParseResult<T> =
-  | { ok: true; value: T }
-  | { ok: false; issues: ValidationIssue[] };
+export type ParseResult<T> = { ok: true; value: T } | { ok: false; issues: ValidationIssue[] };
 
 function parseWith<T>(schema: z.ZodType<T>, raw: unknown): ParseResult<T> {
   const result = schema.safeParse(raw);
@@ -242,6 +241,9 @@ export function parseJson(text: string): ParseResult<unknown> {
 export function validateTestInternals(test: Test): ValidationIssue[] {
   const issues: ValidationIssue[] = [];
   const seen = new Map<number, number>();
+  if (new Set(test.parts.map((p) => p.part)).size !== test.parts.length) {
+    issues.push({ level: "error", message: "Each part needs a unique number." });
+  }
 
   for (const part of test.parts) {
     for (const group of part.groups) {
@@ -288,7 +290,11 @@ export function validateTestInternals(test: Test): ValidationIssue[] {
       // Placeholders in the body must resolve to questions this group owns.
       if (group.body) {
         const owned = new Set(numbers);
+        const seenGaps = new Set<number>();
         for (const n of placeholdersIn(group.body)) {
+          if (seenGaps.has(n))
+            issues.push({ level: "error", message: `Question ${n} appears twice in the same body.` });
+          seenGaps.add(n);
           if (!owned.has(n)) {
             issues.push({
               level: "error",
@@ -345,6 +351,16 @@ export function validateTestInternals(test: Test): ValidationIssue[] {
   }
 
   if (test.type === "listening") {
+    if (
+      test.audio &&
+      test.audio.length > 1 &&
+      (test.audio.length !== test.parts.length || test.parts.some((p, i) => p.part !== test.audio?.[i].part))
+    ) {
+      issues.push({
+        level: "error",
+        message: "Provide one full recording or one recording per part in order.",
+      });
+    }
     if (!test.audio || test.audio.length === 0) {
       issues.push({
         level: "error",
@@ -379,8 +395,8 @@ export function validateAgainstAnswers(test: Test, key: AnswerKey): ValidationIs
   for (const n of numbers) {
     if (!answered.has(n)) {
       issues.push({
-        level: "warning",
-        message: `No answer supplied for question ${n} — it will be marked incorrect.`,
+        level: "error",
+        message: `Add the missing answer for question ${n}.`,
       });
     }
   }
@@ -396,19 +412,32 @@ export function validateAgainstAnswers(test: Test, key: AnswerKey): ValidationIs
   // Letter answers should match an option that actually exists.
   for (const part of test.parts) {
     for (const group of part.groups) {
-      if (group.type !== "matching") continue;
-      const keys = new Set(group.options.map((o) => o.key.toLowerCase()));
-      for (const q of group.questions) {
-        const value = key.answers[String(q.n)];
-        if (value === undefined) continue;
-        const candidates = Array.isArray(value) ? value : [value];
-        if (!candidates.some((c) => keys.has(c.trim().toLowerCase()))) {
+      if (group.type === "gap") continue;
+      for (const n of groupQuestionNumbers(group)) {
+        const value = key.answers[n];
+        if (!value) continue;
+        const options =
+          group.type === "matching"
+            ? group.options.map((option) => option.key)
+            : group.type === "tf-ng"
+              ? ["TRUE", "FALSE", "NOT GIVEN"]
+              : group.type === "yn-ng"
+                ? ["YES", "NO", "NOT GIVEN"]
+                : Array.from(
+                    {
+                      length:
+                        group.type === "mcq-multi"
+                          ? group.options.length
+                          : group.questions.find((q) => q.n === n)!.options.length,
+                    },
+                    (_, i) => String.fromCharCode(65 + i),
+                  );
+        const valid = new Set(options.map((o) => o.trim().toUpperCase()));
+        const candidates = [value].flat().flatMap((v) => v.split(/\s+\/\s*|\s*\/\s+/));
+        if (!candidates.some((candidate) => valid.has(candidate.trim().toUpperCase()))) {
           issues.push({
-            level: "warning",
-            message:
-              `Question ${q.n} expects one of the matching keys ` +
-              `(${group.options.map((o) => o.key).join(", ")}) but the key says ` +
-              `"${candidates.join(" / ")}".`,
+            level: "error",
+            message: `Question ${n} has no selectable correct answer. Check the key and options.`,
           });
         }
       }

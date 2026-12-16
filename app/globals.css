@@ -1,4 +1,5 @@
 @import "tailwindcss";
+@import "./exam.css";
 
 /* ---------------------------------------------------------------------------
    Contrast themes (video 2:05–2:22): black-on-white, white-on-black,
@@ -206,29 +207,6 @@ textarea::placeholder {
     font-size: 0.8125rem;
     font-weight: 600;
   }
-}
-
-/* ---------------------------------------------------------------------------
-   Annotations (video 3:12–4:16). Applied per word index — see lib/words.ts.
-   --------------------------------------------------------------------------- */
-
-.w-hl {
-  background: var(--highlight-bg);
-  color: var(--highlight-fg);
-}
-
-.w-note {
-  border-bottom: 2px solid var(--note-underline);
-}
-
-.w-note-active {
-  box-shadow: inset 0 -2px 0 0 var(--note-underline);
-  background: color-mix(in srgb, var(--note-underline) 22%, transparent);
-}
-
-/* The passage renders one span per word; keep normal text flow. */
-.passage-body [data-w] {
-  white-space: pre-wrap;
 }
 
 @media print {

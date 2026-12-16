@@ -1,0 +1,270 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { GroupView } from "../components/questions/GroupView";
+import {
+  AnswerKeySchema,
+  TestSchema,
+  groupQuestionNumbers,
+  testQuestionNumbers,
+  validateAgainstAnswers,
+  validateTestInternals,
+  type Test,
+} from "../lib/schema";
+import { findQuestion, practiceAnswerKey, selectPracticeQuestion } from "../lib/practice";
+import { answeredSet } from "../lib/progress";
+import { score, withinLimit, type ResponseMap } from "../lib/scoring";
+import { clockLabel, listeningTime, partInstructions, timeAlert } from "../lib/exam";
+import { useTestStore, hydrateStore } from "../lib/store";
+
+const json = (path: string) => JSON.parse(readFileSync(path, "utf8"));
+const demo = TestSchema.parse(json("public/samples/demo-reading.questions.json"));
+const key = AnswerKeySchema.parse(json("public/samples/demo-reading.answers.json"));
+
+function checkPaper(stem: string) {
+  const paper = TestSchema.parse(json(stem + ".questions.json"));
+  const answers = AnswerKeySchema.parse(json(stem + ".answers.json"));
+  assert.deepEqual([...validateTestInternals(paper), ...validateAgainstAnswers(paper, answers)], []);
+  const local = stem.startsWith("public/local-library/");
+  if (local) {
+    assert.equal(testQuestionNumbers(paper).length, 40);
+    for (const ext of [".questions.json", ".answers.json"]) {
+      assert.deepEqual(json(stem + ext), json(stem.replace("public/local-library", "local-data") + ext));
+    }
+    for (const track of paper.audio ?? []) assert.ok(existsSync("public" + track.url));
+  }
+  const responses: ResponseMap = {};
+  const html = paper.parts
+    .flatMap((p) =>
+      p.groups.map((g) => {
+        const nn = groupQuestionNumbers(g);
+        if (g.image) assert.ok(existsSync("public" + g.image.src));
+        if (g.type === "mcq-multi") {
+          const choices = nn.map((n) => [answers.answers[n]].flat()[0]);
+          responses[nn[0]] = [...choices].reverse();
+          assert.equal(score(paper, answers, { [nn[0]]: [choices[0]] }).raw, 1);
+          assert.equal(answeredSet(paper, { [nn[0]]: [choices[0]] }).size, 1);
+        } else {
+          for (const n of nn) {
+            const options = [answers.answers[n]].flat();
+            responses[n] = options[0].split(" / ")[0];
+            for (const item of options) {
+              const first = item.split(" / ")[0];
+              assert.equal(score(paper, answers, { [n]: first }).raw, 1, "rejected key " + n);
+              if (g.type === "gap" && /^[a-z]+$/i.test(first)) {
+                assert.equal(score(paper, answers, { [n]: "the " + first }).raw, 0);
+              }
+            }
+          }
+        }
+        return renderToStaticMarkup(createElement(GroupView, { group: g }));
+      }),
+    )
+    .join("");
+  assert.doesNotMatch(html, /on your answer sheet/i);
+  const numbers = testQuestionNumbers(paper);
+  const ids = (markup: string) =>
+    Array.from(markup.matchAll(/id="q-(\d+)"/g), (m) => +m[1]).sort((a, b) => a - b);
+  assert.deepEqual(ids(html), numbers);
+  assert.equal(score(paper, answers, responses).raw, numbers.length);
+  assert.equal(answeredSet(paper, responses).size, numbers.length);
+  for (const n of numbers) {
+    const choice = findQuestion(paper, n)!;
+    const single = selectPracticeQuestion(paper, choice.numbers[0])!;
+    assert.ok(testQuestionNumbers(single).includes(n));
+    assert.equal(choice.group.type === "mcq-multi" || choice.numbers.length === 1, true);
+    const group = single.parts[0].groups[0];
+    assert.deepEqual(ids(renderToStaticMarkup(createElement(GroupView, { group }))), choice.numbers);
+    const report = score(single, practiceAnswerKey(answers, single), responses);
+    assert.equal(report.raw, choice.numbers.length);
+  }
+}
+
+test("bundled reading paper and individual questions", () => checkPaper("public/samples/demo-reading"));
+test("listening template", () => checkPaper("public/samples/demo-listening"));
+const dir = "public/local-library/cambridge-20";
+if (existsSync(dir)) {
+  for (const file of readdirSync(dir).filter((s) => s.endsWith(".questions.json"))) {
+    test("local paper, anchors, keys and individual questions: " + file, () =>
+      checkPaper(dir + "/" + file.replace(".questions.json", "")),
+    );
+  }
+}
+
+test("each distinct choice earns its mark in any order", () => {
+  const paper: Test = {
+    ...demo,
+    parts: [
+      {
+        part: 1,
+        groups: [
+          {
+            type: "mcq-multi",
+            prompt: "Choose two",
+            options: ["one", "two", "three"],
+            range: [1, 2],
+            pick: 2,
+          },
+        ],
+      },
+    ],
+  };
+  const answers = { ...key, answers: { 1: "A", 2: "B" } };
+  for (const [input, marks] of [
+    [["B", "A"], 2],
+    [["B", "C"], 1],
+    [["B"], 1],
+    [["A", "A"], 1],
+    [[], 0],
+  ] as const) {
+    const report = score(paper, answers, { 1: [...input] });
+    assert.equal(report.raw, marks);
+    assert.ok(report.questions.every((r) => !r.correct || r.given === r.expected));
+  }
+  assert.equal(score(paper, { ...key, answers: { 1: ["B", "A"], 2: "B" } }, { 1: ["B", "A"] }).raw, 2);
+});
+
+test("word limits, number exceptions and warning windows", () => {
+  assert.ok(withinLimit("check-in", "ONE WORD ONLY"));
+  assert.ok(!withinLimit("the fish", "ONE WORD ONLY"));
+  assert.ok(withinLimit("June 12", "ONE WORD AND/OR A NUMBER"));
+  assert.ok(!withinLimit("June 12", "NO MORE THAN TWO WORDS OR A NUMBER"));
+  assert.ok(withinLimit("12", "NO MORE THAN TWO WORDS OR A NUMBER"));
+  assert.ok(!withinLimit("12 13", "ONE WORD AND/OR A NUMBER"));
+  assert.deepEqual([601, 600, 596, 595, 301, 300, 296, 295].map(timeAlert), [
+    false,
+    true,
+    true,
+    false,
+    false,
+    true,
+    true,
+    false,
+  ]);
+});
+
+test("annotations remain isolated across passages and question panes", () => {
+  const api = useTestStore.getState();
+  api.start({ ...demo, parts: [demo.parts[0], { ...demo.parts[0], part: 2 }] }, key);
+  api.addHighlightRange("passage", 2, 7);
+  api.addHighlightRange("passage", 5, 9);
+  api.addNoteRange("passage", 2, 7);
+  api.addHighlightRange("questions", 2, 7);
+  api.navigate(2);
+  api.addHighlightRange("passage", 2, 7);
+  api.addNoteRange("passage", 2, 7);
+  api.clearAnnotations("passage");
+  const session = useTestStore.getState().session!;
+  assert.deepEqual(
+    session.highlights.map((a) => [a.part, a.area, a.end]),
+    [
+      [1, "passage", 9],
+      [1, "questions", 7],
+    ],
+  );
+  assert.deepEqual(
+    session.notes.map((a) => a.part),
+    [1],
+  );
+  api.reset();
+});
+
+test("audio resumes from checkpoint, finishes once and preserves the review deadline across refresh", () => {
+  const data = new Map<string, string>();
+  const storage = {
+    getItem: (k: string) => data.get(k),
+    setItem: (k: string, v: string) => data.set(k, v),
+    removeItem: (k: string) => data.delete(k),
+  };
+  const api = useTestStore.getState();
+  const now = Date.now;
+  Object.defineProperty(globalThis, "window", {
+    configurable: true,
+    value: { sessionStorage: storage, localStorage: storage },
+  });
+  try {
+    const paper = TestSchema.parse(json("public/samples/demo-listening.questions.json"));
+    const answers = AnswerKeySchema.parse(json("public/samples/demo-listening.answers.json"));
+    Date.now = () => 100000;
+    api.start(paper, answers, undefined, [100, 200]);
+    assert.equal(listeningTime([100, 200, 300, 400], 1, 50), 970);
+    api.advanceAudio(1);
+    api.checkpoint(2, 51.5);
+    hydrateStore();
+    assert.equal(useTestStore.getState().session!.position, 51.5);
+    assert.equal(useTestStore.getState().session!.audioPart, 2);
+    api.advanceAudio(2);
+    assert.equal(useTestStore.getState().session!.endsAt, 220000);
+    Date.now = () => 130000;
+    api.advanceAudio(2);
+    assert.equal(useTestStore.getState().session!.endsAt, 220000);
+    Date.now = () => 221000;
+    hydrateStore();
+    assert.equal(useTestStore.getState().endedBy, "time");
+    assert.equal(useTestStore.getState().phase, "finished");
+    api.start(demo, key);
+    api.answer(1, "iv");
+    api.submit("manual");
+    hydrateStore();
+    assert.equal(useTestStore.getState().report?.raw, 1);
+    assert.equal(useTestStore.getState().endedBy, "manual");
+  } finally {
+    api.reset();
+    Date.now = now;
+    Reflect.deleteProperty(globalThis, "window");
+  }
+});
+
+test("a transcription error in the key or gap numbering blocks the paper", () => {
+  assert.equal(
+    validateAgainstAnswers(demo, { ...key, answers: { ...key.answers, 1: "invalid" } })[0].level,
+    "error",
+  );
+  const copy = structuredClone(demo);
+  const group = copy.parts[0].groups.find((item) => item.type === "gap")!;
+  group.body = { kind: "text", lines: ["{{7}} {{7}} {{8}} {{9}}"] };
+  assert.ok(validateTestInternals(copy).some((issue) => issue.level === "error"));
+});
+
+test("the header uses the paper's range and switches to seconds for the final minute", () => {
+  assert.deepEqual(partInstructions(demo, demo.parts[0]), {
+    lead: "Read the text below and answer questions",
+    range: "1 – 12",
+  });
+  const listening = TestSchema.parse(json("public/samples/demo-listening.questions.json"));
+  assert.deepEqual(partInstructions(listening, listening.parts[0]), {
+    lead: "Listen and answer questions",
+    range: "1 – 4",
+  });
+  assert.deepEqual(clockLabel(3599), { value: 60, unit: "minutes" });
+  assert.deepEqual(clockLabel(61), { value: 2, unit: "minutes" });
+  assert.deepEqual(clockLabel(60), { value: 60, unit: "seconds" });
+  assert.deepEqual(clockLabel(1), { value: 1, unit: "second" });
+});
+
+test("judgment groups initially show only the first set of radio buttons", () => {
+  const group = demo.parts[0].groups.find((g) => g.type === "tf-ng")!;
+  const html = renderToStaticMarkup(createElement(GroupView, { group }));
+  const numbers = groupQuestionNumbers(group);
+  assert.equal(html.match(/aria-expanded="true"/g)?.length, 1);
+  assert.equal(html.match(/aria-expanded="false"/g)?.length, numbers.length - 1);
+  assert.match(html, /Choose <strong>TRUE<\/strong>/);
+  assert.doesNotMatch(html, /answer sheet/);
+  for (const [i, n] of numbers.entries()) {
+    assert.ok(html.includes(`<div ${i ? 'hidden="" ' : ""}id="choices-${n}">`));
+    assert.equal(html.split(`name="q-${n}"`).length - 1, 3);
+  }
+});
+
+test("inline gaps keep their numbering inside the input and show the paper's word limit once", () => {
+  const group = demo.parts[0].groups.find((g) => g.type === "gap")!;
+  const html = renderToStaticMarkup(createElement(GroupView, { group }));
+  assert.equal(html.split("NO MORE THAN TWO WORDS").length - 1, 1);
+  assert.match(html, /<strong>NO MORE THAN TWO WORDS<\/strong> from the passage in each gap/);
+  for (const n of groupQuestionNumbers(group)) {
+    assert.ok(html.includes(`placeholder="${n}"`));
+    assert.ok(html.includes(`aria-label="Answer for question ${n}"`));
+  }
+});

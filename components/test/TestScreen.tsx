@@ -1,263 +1,291 @@
 "use client";
 
 import Link from "next/link";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
-import { NO_RESPONSES, useTestStore } from "@/lib/store";
+import { useTestStore, type Session } from "@/lib/store";
 import { useCountdown, formatClock } from "@/lib/useTimer";
+import { candidate, clockLabel, instructions, partInstructions, listeningTime, timeAlert } from "@/lib/exam";
 import { useFullscreen } from "@/lib/useFullscreen";
 import { answeredSet, navEntries } from "@/lib/progress";
-import { groupQuestionNumbers } from "@/lib/schema";
 import { GroupView } from "@/components/questions/GroupView";
 import { AudioRunner, VolumeControl } from "./AudioRunner";
 import { Modal } from "./Modal";
 import { NavBar } from "./NavBar";
-import { NotesButton, NotesPanel } from "./NotesPanel";
+import { NotesPanel, NotesButton } from "./NotesPanel";
 import { OptionsMenu } from "./OptionsMenu";
 import { Passage } from "./Passage";
 import { SplitPane } from "./SplitPane";
-
-/** Seconds remaining at which the header changes colour (video 4:26). */
-const WARNING_AT = 60;
+import { AnnotationPane } from "./AnnotationPane";
 
 export function TestScreen() {
   const router = useRouter();
-  const hydrated = useTestStore((s) => s.hydrated);
-  const session = useTestStore((s) => s.session);
-  const phase = useTestStore((s) => s.phase);
-  const submit = useTestStore((s) => s.submit);
-  const setActivePart = useTestStore((s) => s.setActivePart);
-
-  const { isFullscreen, supported, enter } = useFullscreen();
-
-  const [showInstructions, setShowInstructions] = useState(false);
-  const [confirmSubmit, setConfirmSubmit] = useState(false);
-  const [openNote, setOpenNote] = useState<string | null>(null);
-  const questionsRef = useRef<HTMLDivElement>(null);
-
-  const test = session?.test ?? null;
-  const practice = session?.practice;
-
-  // Fullscreen is requested from the Start click's gesture, which is still
-  // live during this first mount.
-  const entered = useRef(false);
+  const { hydrated, session, phase } = useTestStore();
   useEffect(() => {
-    if (test && !practice && !entered.current) {
-      entered.current = true;
-      void enter();
-    }
-  }, [test, practice, enter]);
-
-  const onExpire = useCallback(() => submit("time"), [submit]);
-  const remaining = useCountdown(session?.endsAt ?? null, onExpire);
-
-  useEffect(() => {
-    // Wait for the stored session to be read back, or a refresh mid-test
-    // bounces home before it is recovered.
     if (!hydrated) return;
     if (phase === "finished") router.replace("/results");
-    else if (phase === "idle") router.replace("/");
+    if (phase === "idle") router.replace("/");
   }, [hydrated, phase, router]);
+  if (!session || phase !== "running") return null;
+  return <Exam session={session} />;
+}
 
-  const answered = useMemo(
-    () => (test ? answeredSet(test, session?.responses ?? NO_RESPONSES) : new Set<number>()),
-    [test, session?.responses],
+function Exam({ session }: { session: Session }) {
+  const { test, practice, activePart, activeQuestion, audioPart, volume, responses, endsAt } = session;
+  const navigate = useTestStore((s) => s.navigate);
+  const submit = useTestStore((s) => s.submit);
+  const setVolume = useTestStore((s) => s.setVolume);
+  const { isFullscreen, supported, enter } = useFullscreen();
+  const [dialog, setDialog] = useState<"help" | "finish" | "hide" | null>(null);
+  const [note, setNote] = useState<string | null>(null);
+  const part = test.parts.find((p) => p.part === activePart)!;
+  const reading = test.type === "reading";
+  const playing = !practice && !reading && audioPart > 0;
+  const entries = useMemo(() => navEntries(test), [test]);
+  const unanswered = entries.length - answeredSet(test, responses).size;
+  const time = useCountdown(endsAt, () => submit("time"));
+  const remaining = playing
+    ? listeningTime(
+        session.durations,
+        test.audio?.findIndex((track) => track.part === audioPart) ?? 0,
+        session.position,
+      )
+    : time;
+
+  const clock = clockLabel(remaining);
+  const partText = partInstructions(test, part);
+
+  function goTo(n: number, targetPart: number) {
+    navigate(targetPart, n);
+    requestAnimationFrame(() => {
+      const el = document.getElementById("q-" + n);
+      if (!el) return;
+      const wrapper = el.closest<HTMLElement>("[data-question]") ?? el;
+      wrapper.scrollIntoView({ block: "center", inline: "nearest" });
+      wrapper.querySelector<HTMLInputElement>("input[type=text]")?.focus({ preventScroll: true });
+    });
+  }
+  function trackQuestion(e: React.SyntheticEvent) {
+    if (e.type === "click" && !window.getSelection()?.isCollapsed) return;
+    const row = (e.target as Element).closest<HTMLElement>("[data-question]");
+    if (row?.hasAttribute("data-judgment")) return;
+    if (row?.querySelector("#q-" + activeQuestion)) return;
+    const n = Number(row?.dataset.question);
+    if (n && n !== activeQuestion) navigate(activePart, n);
+  }
+
+  const questions = (
+    <AnnotationPane key={activePart} area="questions" part={activePart} onNote={setNote}>
+      <div className="question-list" onFocus={trackQuestion} onClick={trackQuestion}>
+        {part.groups.map((group, i) => (
+          <GroupView key={i} group={group} />
+        ))}
+      </div>
+    </AnnotationPane>
   );
-  const unanswered = useMemo(
-    () => (test ? navEntries(test).filter((e) => !answered.has(e.n)).length : 0),
-    [test, answered],
-  );
-
-  const goTo = useCallback(
-    (n: number, part: number) => {
-      setActivePart(part);
-      // The part switch renders first; scroll on the next frame.
-      requestAnimationFrame(() => {
-        document.getElementById(`q-${n}`)?.scrollIntoView({ block: "center" });
-      });
-    },
-    [setActivePart],
-  );
-
-  if (!session || !test) return null;
-
-  const activePart =
-    test.parts.find((p) => p.part === session.activePart) ?? test.parts[0];
-  const warning = !practice && remaining <= WARNING_AT;
-  const practiceNumbers = practice ? activePart.groups.flatMap(groupQuestionNumbers) : [];
-  const wideQuestions = activePart.groups.some((group) => group.body?.kind === "table");
-
-  const questionsPane = (
-    <div ref={questionsRef} className="h-full overflow-y-auto px-6 py-5">
-      {activePart.instructions && !practice && (
-        <div className="mb-5 whitespace-pre-line border border-[var(--border-strong)] bg-[var(--bg-panel)] px-4 py-3 font-medium leading-relaxed">
-          {activePart.instructions}
-        </div>
-      )}
-      {activePart.groups.map((group, i) => (
-        <GroupView key={i} group={group} />
-      ))}
-      <div className="h-24" />
-    </div>
-  );
+  const currentNote = session.notes.find((item) => item.part === activePart && item.id === note);
 
   return (
-    <div className="flex h-dvh flex-col overflow-hidden">
-      {/* The whole top band changes colour in the last minute. */}
-      <header
-        className="flex shrink-0 items-center gap-4 border-b border-[var(--border-strong)] px-4 py-2.5 transition-colors"
-        style={{
-          background: warning ? "var(--warn-bg)" : "var(--bg-panel)",
-          color: warning ? "var(--warn-fg)" : "inherit",
-        }}
-      >
-        <div className="min-w-0">
-          {practice && (
-            <Link href={practice.returnTo} className="text-xs text-muted underline">
-              Choose another question
-            </Link>
-          )}
-          <h1 className="truncate text-sm font-semibold">{test.title}</h1>
-        </div>
-
-        <div className="ml-auto flex items-center gap-3">
+    <main className="exam">
+      {/* Keep the native highlight selectors outside the CSS minifier. */}
+      <style>{`::highlight(passage),::highlight(questions) { background-color:var(--highlight-bg); color:var(--highlight-fg) }
+::highlight(passage-note),::highlight(questions-note) { text-decoration:underline 2px var(--note-underline) }`}</style>
+      <header className="exam-header">
+        <div className="exam-identity">
           {practice ? (
-            <button
-              type="button"
-              disabled={unanswered > 0}
-              onClick={() => submit("manual")}
-              className="shrink-0 rounded bg-accent px-3 py-2 text-sm font-semibold text-accent-fg disabled:opacity-50"
-            >
-              {practiceNumbers.length > 1 ? "Check answers" : "Check answer"}
-            </button>
+            <Link href={practice.returnTo}>‹ Choose another question</Link>
           ) : (
-            <div
-              role="timer"
-              aria-live={warning ? "assertive" : "off"}
-              className="tabular-nums"
-              title="Time remaining"
-            >
-              <span className="text-xs uppercase tracking-wide">
-                {warning ? "1 minute left" : "Time remaining"}
-              </span>{" "}
-              <span className="text-lg font-bold">{formatClock(remaining)}</span>
-            </div>
+            <span title={test.title}>
+              <svg width="17" height="19" viewBox="0 0 18 20" aria-hidden>
+                <circle cx="9" cy="6" r="4.5" fill="#e7d6c6" />
+                <path d="M1 19Q1 11 9 11T17 19Z" fill="#c5d9b7" />
+              </svg>
+              {candidate}
+            </span>
           )}
+        </div>
+        {practice ? (
+          <button className="exam-action" disabled={unanswered > 0} onClick={() => submit("manual")}>
+            Check {entries.length > 1 ? "answers" : "answer"}
+          </button>
+        ) : (
+          <div
+            role="timer"
+            className="exam-clock"
+            data-alert={reading && timeAlert(remaining)}
+            data-urgent={remaining <= 60}
+            title={formatClock(remaining)}
+            aria-label={formatClock(remaining) + " remaining"}
+          >
+            <svg
+              aria-hidden
+              viewBox="0 0 24 24"
+              width="20"
+              height="20"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2.5"
+            >
+              <circle cx="12" cy="13" r="8" />
+              <path d="M12 8v5l4 1M2 7l5-5m10 0 5 5M6 19l-2 3m14-3 2 3" />
+            </svg>
+            <strong>{clock.value}</strong>
+            <span>
+              {clock.unit} {!reading && !playing ? "to check answers" : "left"}
+            </span>
+          </div>
+        )}
+        <div className="exam-tools">
+          <NotesButton
+            onClick={() =>
+              setNote(
+                currentNote ? null : (session.notes.find((item) => item.part === activePart)?.id ?? null),
+              )
+            }
+          />
 
-          {test.type === "reading" && <NotesButton onClick={() => setOpenNote(openNote ?? firstNoteId())} />}
-
+          <OptionsMenu />
           {!practice && (
-            <OptionsMenu
-              onShowInstructions={() => setShowInstructions(true)}
-              onSubmit={() => setConfirmSubmit(true)}
-            />
+            <>
+              <button className="exam-tool" onClick={() => setDialog("help")}>
+                Help{" "}
+                <span className="help-badge" aria-hidden>
+                  ?
+                </span>
+              </button>
+              <button className="exam-tool hide-tool" onClick={() => setDialog("hide")}>
+                Hide
+              </button>
+              {playing && <VolumeControl volume={volume} onChange={setVolume} />}
+            </>
           )}
         </div>
       </header>
 
-      {!practice && supported && !isFullscreen && (
-        <div className="flex shrink-0 items-center justify-between gap-4 border-b border-[var(--border)] bg-[var(--warn-bg)] px-4 py-2 text-sm text-[var(--warn-fg)]">
-          <span>You have left fullscreen. The timer is still running.</span>
-          <button
-            type="button"
-            onClick={() => void enter()}
-            className="rounded border border-current px-3 py-1 font-semibold"
-          >
-            Return to fullscreen
-          </button>
+      {!practice && (
+        <div className="part-banner">
+          <h1>
+            {part.heading && !/^Reading Passage \d+$/i.test(part.heading)
+              ? part.heading
+              : "Part " + activePart}
+          </h1>
+          <p>
+            {part.instructions &&
+            !/^You should spend about .*Reading Passage \d+ below\.$/i.test(part.instructions) ? (
+              part.instructions
+            ) : (
+              <>
+                {partText.lead} <strong>{partText.range}</strong>.
+              </>
+            )}
+          </p>
         </div>
       )}
 
-      {practice && test.type === "listening" && (
-        <section aria-label="Listening recording" className="shrink-0 border-b border-edge bg-panel">
-          <div className="mx-auto max-w-3xl space-y-2 px-6 py-3">
-            {test.audio?.map((track) => (
-              <div key={track.url}>
-                <p className="mb-1 text-sm font-medium">
-                  {track.part === activePart.part ? "Part " + track.part + " recording" : "Full recording"}
-                </p>
-                <audio controls preload="metadata" src={track.url} className="w-full" />
-              </div>
-            ))}
-          </div>
+      {practice && !reading && (
+        <section className="practice-audio">
+          {test.audio?.map((track) => (
+            <audio key={track.url} controls preload="metadata" src={track.url} />
+          ))}
         </section>
       )}
+      {playing && <AudioRunner test={test} />}
 
-      {test.type === "reading" && activePart.passage ? (
-        <div className="flex min-h-0 flex-1">
+      <div className="exam-workspace">
+        {reading && part.passage ? (
           <SplitPane
-            left={<Passage passage={activePart.passage} onOpenNote={setOpenNote} />}
-            right={questionsPane}
-            stackOnMobile={Boolean(practice)}
+            left={
+              <AnnotationPane key={activePart} area="passage" part={activePart} onNote={setNote}>
+                <Passage passage={part.passage} />
+              </AnnotationPane>
+            }
+            right={questions}
+            stackOnMobile={!!practice}
           />
-          <NotesPanel
-            openId={openNote}
-            onClose={() => setOpenNote(null)}
-            onSelect={setOpenNote}
-          />
-        </div>
-      ) : (
-        <div className={"mx-auto min-h-0 w-full flex-1 " + (wideQuestions ? "max-w-5xl" : "max-w-3xl")}>
-          {questionsPane}
-        </div>
-      )}
+        ) : (
+          <div className="listening-pane">{questions}</div>
+        )}
+        <NotesPanel openId={currentNote?.id ?? null} onClose={() => setNote(null)} onSelect={setNote} />
+      </div>
 
       {!practice && <NavBar test={test} onGoTo={goTo} />}
-
-      {!practice && test.type === "listening" && (
-        <>
-          <AudioRunner test={test} />
-          <div className="pointer-events-auto fixed bottom-16 right-4 z-40">
-            <VolumeControl />
-          </div>
-        </>
-      )}
-
-      {showInstructions && (
-        <Modal title="Test Instructions" onClose={() => setShowInstructions(false)}>
-          <p className="whitespace-pre-line leading-relaxed">
-            {test.instructions ?? "No instructions were supplied with this test file."}
-          </p>
-        </Modal>
-      )}
-
-      {confirmSubmit && (
+      {dialog === "help" && (
         <Modal
-          title="Submit test"
-          onClose={() => setConfirmSubmit(false)}
+          title="Help"
+          onClose={() => setDialog(null)}
           footer={
             <>
-              <button
-                type="button"
-                onClick={() => setConfirmSubmit(false)}
-                className="rounded border border-[var(--border-strong)] px-4 py-2 font-medium"
-              >
-                Keep working
-              </button>
-              <button
-                type="button"
-                onClick={() => submit("manual")}
-                className="rounded bg-[var(--accent)] px-4 py-2 font-semibold text-[var(--accent-fg)]"
-              >
-                Submit now
+              {supported && !isFullscreen && (
+                <button className="exam-tool" onClick={enter}>
+                  Full screen
+                </button>
+              )}
+              <button className="exam-tool" onClick={() => setDialog("finish")}>
+                End practice test early
               </button>
             </>
           }
         >
-          <p className="leading-relaxed">
-            {unanswered > 0
-              ? `You have ${unanswered} unanswered question${unanswered === 1 ? "" : "s"}. They will be marked incorrect.`
-              : "All questions are answered."}
-          </p>
-          <p className="mt-3 text-sm text-[var(--muted)]">
-            You will see your score and a full answer review. This cannot be undone.
-          </p>
+          <h3 className="mb-2 font-bold">Test instructions</h3>
+          <p className="whitespace-pre-line">{instructions(test)}</p>
+          <h3 className="mb-2 mt-5 font-bold">Using the screen</h3>
+          <ul className="list-disc space-y-2 pl-5">
+            <li>
+              Choose a number to go to a question. The current number is highlighted. Answered questions are
+              shaded.
+            </li>
+            <li>Tick Review to circle a question number. Select the number to return to it.</li>
+            <li>
+              Select text and right-click to highlight or add notes. Right-click a mark to clear it. Clear all
+              removes all marks in that pane.
+            </li>
+            <li>Open Settings to change text size or contrast.</li>
+            {reading && <li>Drag the divider to resize the panes. Select a statement to see its options.</li>}
+            <li>
+              Hide covers the screen. The timer continues{!reading && " and the recording keeps playing"}.
+            </li>
+          </ul>
         </Modal>
       )}
-    </div>
+      {dialog === "finish" && (
+        <Modal
+          title="End practice test?"
+          onClose={() => setDialog(null)}
+          footer={
+            <>
+              <button className="exam-tool" onClick={() => setDialog(null)}>
+                Keep working
+              </button>
+              <button className="exam-action" onClick={() => submit("manual")}>
+                Submit answers
+              </button>
+            </>
+          }
+        >
+          {unanswered
+            ? `${unanswered} of ${entries.length} questions unanswered.`
+            : "All questions answered."}{" "}
+          You cannot change your answers after submitting.
+        </Modal>
+      )}
+      {dialog === "hide" && <HiddenScreen onResume={() => setDialog(null)} />}
+    </main>
   );
 }
 
-function firstNoteId(): string | null {
-  return useTestStore.getState().session?.notes[0]?.id ?? null;
+function HiddenScreen({ onResume }: { onResume: () => void }) {
+  const ref = useRef<HTMLDialogElement>(null);
+  useEffect(() => {
+    const dialog = ref.current!;
+    dialog.showModal();
+    return () => dialog.close();
+  }, []);
+  return (
+    <dialog ref={ref} aria-label="Test hidden" className="hidden-screen" onCancel={onResume}>
+      <p>Your test is hidden. The timer is still running.</p>
+      <button className="exam-action" onClick={onResume}>
+        Resume
+      </button>
+    </dialog>
+  );
 }

@@ -17,20 +17,7 @@ const SIZES: { value: TextSize; label: string }[] = [
 
 type Panel = "root" | "contrast" | "textsize";
 
-/**
- * The options menu from video 1:44–2:38 and 2:57. Available for the whole
- * test, with Contrast, Text Size and Test Instructions.
- *
- * "Submit test" is an addition for practice — the real exam has no such
- * control and only ends when the clock runs out.
- */
-export function OptionsMenu({
-  onShowInstructions,
-  onSubmit,
-}: {
-  onShowInstructions: () => void;
-  onSubmit: () => void;
-}) {
+export function OptionsMenu() {
   const [open, setOpen] = useState(false);
   const [panel, setPanel] = useState<Panel>("root");
   const ref = useRef<HTMLDivElement>(null);
@@ -71,15 +58,10 @@ export function OptionsMenu({
         onClick={() => (open ? close() : setOpen(true))}
         aria-expanded={open}
         aria-haspopup="menu"
-        title="Options"
-        className="flex items-center gap-2 rounded border border-[var(--border-strong)] px-3 py-1.5 text-sm font-medium"
+        title="Settings"
+        className="exam-tool"
       >
-        <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden focusable="false">
-          {[3, 8, 13].map((y) => (
-            <rect key={y} x="1" y={y - 1} width="14" height="2" fill="currentColor" rx="1" />
-          ))}
-        </svg>
-        Options
+        Settings
       </button>
 
       {open && (
@@ -95,38 +77,13 @@ export function OptionsMenu({
               <MenuItem onClick={() => setPanel("textsize")}>
                 Text Size <Chevron />
               </MenuItem>
-              <MenuItem
-                onClick={() => {
-                  close();
-                  onShowInstructions();
-                }}
-              >
-                Test Instructions
-              </MenuItem>
-              <div className="my-1.5 border-t border-[var(--border)]" />
-              <MenuItem
-                onClick={() => {
-                  close();
-                  onSubmit();
-                }}
-                tone="accent"
-              >
-                Submit test
-              </MenuItem>
-              <p className="px-3 pb-1.5 pt-1 text-xs text-[var(--muted)]">
-                Not part of the real exam — added so you can end a practice run early.
-              </p>
             </>
           )}
 
           {panel === "contrast" && (
             <SubPanel title="Contrast" onBack={() => setPanel("root")}>
               {CONTRASTS.map((c) => (
-                <MenuItem
-                  key={c.value}
-                  onClick={() => setContrast(c.value)}
-                  selected={contrast === c.value}
-                >
+                <MenuItem key={c.value} onClick={() => setContrast(c.value)} selected={contrast === c.value}>
                   {c.label}
                 </MenuItem>
               ))}
@@ -136,11 +93,7 @@ export function OptionsMenu({
           {panel === "textsize" && (
             <SubPanel title="Text Size" onBack={() => setPanel("root")}>
               {SIZES.map((s) => (
-                <MenuItem
-                  key={s.value}
-                  onClick={() => setTextSize(s.value)}
-                  selected={textSize === s.value}
-                >
+                <MenuItem key={s.value} onClick={() => setTextSize(s.value)} selected={textSize === s.value}>
                   {s.label}
                 </MenuItem>
               ))}

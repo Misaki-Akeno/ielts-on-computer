@@ -1,10 +1,5 @@
 import { toBand } from "./bandTables";
-import {
-  groupQuestionNumbers,
-  type AnswerKey,
-  type Group,
-  type Test,
-} from "./schema";
+import { groupQuestionNumbers, type AnswerKey, type Group, type Test } from "./schema";
 
 export type ResponseMap = Record<number, string | string[] | undefined>;
 
@@ -56,15 +51,6 @@ function strict(value: string): string {
 }
 
 /**
- * IELTS accepts an answer with or without a leading article when the article
- * is not part of the tested phrase, so `art gallery` and `the art gallery`
- * both pass. Only applied in the loose pass.
- */
-function stripArticle(value: string): string {
-  return value.replace(/^(a|an|the)\s+/, "");
-}
-
-/**
  * Answer keys are commonly written `verandas / verandahs`, so a spaced slash
  * separates alternatives. The space is required: `km/h` stays one answer.
  */
@@ -83,21 +69,51 @@ function matches(given: string, candidates: string[]): { hit: boolean; lenient: 
   if (candidates.some((c) => c === g)) return { hit: true, lenient: false };
 
   const gn = normalise(g);
-  const gna = stripArticle(gn);
   for (const c of candidates) {
     const cn = normalise(c);
-    if (cn === gn || stripArticle(cn) === gna) return { hit: true, lenient: true };
+    if (cn === gn) return { hit: true, lenient: true };
   }
   return { hit: false, lenient: false };
 }
 
-/** Set comparison for "choose TWO letters" groups. Order-insensitive. */
-function matchesSet(given: string[], candidates: string[]): boolean {
-  const g = new Set(given.map(normalise).filter(Boolean));
-  const c = new Set(candidates.map(normalise));
-  if (g.size !== c.size) return false;
-  for (const item of g) if (!c.has(item)) return false;
-  return true;
+/** Treat hyphenated words as one. A written-out number explicitly
+ * listed in the key is an alternative spelling of a single number. */
+export function withinLimit(value: string, limit?: string): boolean {
+  const rule = limit?.toUpperCase() ?? "";
+  const match = rule.match(/\b(ONE|TWO|THREE|FOUR|FIVE|\d+)\s+WORDS?\b/);
+  const numberAllowed = /\b(?:A|ONE|1)\s+NUMBER\b/.test(rule);
+  if (!match && !numberAllowed) return true;
+  const max = match ? Number(match[1]) || ["", "ONE", "TWO", "THREE", "FOUR", "FIVE"].indexOf(match[1]) : 0;
+  const tokens = normalise(value).split(" ").filter(Boolean);
+  const numbers = tokens.filter((t) => /^[£$€+-]?\d+(?:[.,:/-]\d+)*%?$/.test(t)).length;
+  if (!numberAllowed) return tokens.length <= max;
+  if (numbers > 1) return false;
+  if (numbers && /\bOR\b/.test(rule) && !/AND\s*\/\s*OR/.test(rule)) return tokens.length === 1;
+  return tokens.length - numbers <= max;
+}
+
+// Assign each selection to at most one answer slot, including overlapping
+// alternative keys. An incorrect selection fills an unmatched row for review.
+function assignChoices(selected: string[], keys: string[][]) {
+  const choices = [...new Set(selected.map(normalise).filter(Boolean))];
+  const assigned = new Map<number, string>();
+  function place(choice: string, seen: Set<number>): boolean {
+    for (let i = 0; i < keys.length; i++) {
+      if (seen.has(i) || !keys[i].some((k) => normalise(k) === choice)) continue;
+      seen.add(i);
+      const previous = assigned.get(i);
+      if (!previous || place(previous, seen)) {
+        assigned.set(i, choice);
+        return true;
+      }
+    }
+    return false;
+  }
+  const unused = choices.filter((choice) => !place(choice, new Set()));
+  return keys.map((_, i) => {
+    const choice = assigned.get(i) ?? unused.shift();
+    return { correct: assigned.has(i), given: selected.find((v) => normalise(v) === choice) ?? "" };
+  });
 }
 
 /* ---------------------------------------------------------------------------
@@ -125,20 +141,19 @@ export function score(test: Test, key: AnswerKey, responses: ResponseMap): Score
         // The whole group is one selection graded across its question numbers.
         const given = responses[numbers[0]];
         const selected = Array.isArray(given) ? given : given ? [given] : [];
-        const expectedAll = numbers.flatMap((n) => accepted(key.answers[String(n)]));
-        const ok = expectedAll.length > 0 && matchesSet(selected, expectedAll);
-
+        const rows = assignChoices(
+          selected,
+          numbers.map((n) => accepted(key.answers[n])),
+        );
         numbers.forEach((n, i) => {
           questions.push({
             n,
             part: part.part,
             groupType: group.type,
-            given: selected[i] ?? (i === 0 ? selected.join(", ") : ""),
-            expected: expectedAll[i] ?? "—",
-            // All-or-nothing: the set is right or it isn't.
-            correct: ok,
+            ...rows[i],
+            expected: displayExpected(key.answers[n]),
             lenient: false,
-            blank: selected.length === 0,
+            blank: !rows[i].given,
           });
         });
         continue;
@@ -149,6 +164,14 @@ export function score(test: Test, key: AnswerKey, responses: ResponseMap): Score
         const given = displayGiven(raw);
         const candidates = accepted(key.answers[String(n)]);
         const { hit, lenient } = matches(given, candidates);
+        const limit = group.type === "gap" ? group.limit : undefined;
+        const numberSpelling =
+          /NUMBER/i.test(limit ?? "") &&
+          candidates.some((c) => /^\d+(?:[.,:]\d+)*$/.test(c)) &&
+          /^(?:(?:zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|\w+teen|\w+ty|hundred|thousand|and)[ -]?)+$/i.test(
+            normalise(given),
+          );
+        const correct = hit && (withinLimit(given, limit) || numberSpelling);
 
         questions.push({
           n,
@@ -156,8 +179,8 @@ export function score(test: Test, key: AnswerKey, responses: ResponseMap): Score
           groupType: group.type,
           given,
           expected: displayExpected(key.answers[String(n)]),
-          correct: hit,
-          lenient,
+          correct,
+          lenient: correct && lenient,
           blank: strict(given).length === 0,
         });
       }

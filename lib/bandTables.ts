@@ -1,7 +1,7 @@
 import type { TestType } from "./schema";
 
 /**
- * Official raw-score → band conversion tables (out of 40).
+ * Indicative raw-score → band conversion tables (out of 40).
  * Listening is the same for Academic and General Training;
  * the Reading table here is the Academic one.
  */

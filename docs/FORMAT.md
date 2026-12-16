@@ -11,7 +11,7 @@ Both are validated when you load them. Errors block the start; warnings don't.
 
 Two worked examples live in [`public/samples/`](../public/samples):
 
-- `demo-reading.*` — a complete, runnable 12-question Reading test exercising every group type
+- `demo-reading.*` — a runnable 12-question Reading test
 - `demo-listening.*` — a Listening skeleton showing the `audio` array and form/table completion
   (replace the placeholder URLs with your own recordings before running it)
 
@@ -26,8 +26,8 @@ Copy whichever is closer to what you're transcribing and edit it.
   "formatVersion": 1,
   "type": "listening",              // "listening" | "reading"
   "title": "Demo Listening — Format Template",
-  "durationSeconds": 2040,          // 2040 = 34 min listening, 3600 = 60 min reading
-  "instructions": "…",              // optional — shown by Options → Test Instructions
+  "durationSeconds": 2040,          // reading deadline in seconds, nominal duration for listening
+  "instructions": "…",              // optional — shown before the test and in Help
   "audio": [                        // listening only
     { "part": 1, "url": "https://…/part1.mp3" },
     { "part": 2, "url": "https://…/part2.mp3" }
@@ -38,9 +38,11 @@ Copy whichever is closer to what you're transcribing and edit it.
 
 ### `audio` (Listening only)
 
-Tracks play **back to back in array order**, with no gap and with **no pause, seek or replay** — only a volume control, exactly like the real test. If your source is one continuous 30-minute recording, give a single entry; the four `part` tabs still work independently of the audio.
-
-Every URL is fetched and buffered on the setup page before **Start test** unlocks, so a broken link can't strand you mid-test. Local files aren't supported — use a URL (a `file://` path or a local static server both work).
+Supply one recording for the entire paper or one track per part in order. Use local URLs under
+`public/` or accessible HTTP(S) URLs. Setup checks playability and duration. An optional
+`endSeconds` on a track stops playback at the specified time, useful for ending a paper-based
+recording before the transfer instructions. The exam clock follows actual playback and gives
+120 seconds of final review after the last track.
 
 ### `parts`
 
@@ -111,7 +113,7 @@ One prompt, one option bank, several answers. `range` is the **inclusive span of
 }
 ```
 
-Graded as a **set**: order doesn't matter, and it's all-or-nothing across the range. Both numbers light up in the nav bar together once you've picked enough options.
+Each distinct correct selection earns one mark in any order. A selection fills one numbered slot.
 
 ### `gap` — short written answers
 
@@ -147,7 +149,7 @@ Two shapes. Either give each question its own `prompt`:
 }
 ```
 
-`limit` is free text, rendered as "Write &lt;limit&gt; for each answer". It is **not enforced** — IELTS penalises over-length answers by marking them wrong, and your answer key already encodes what's acceptable.
+Use standard limits such as `ONE WORD ONLY`, `NO MORE THAN THREE WORDS OR A NUMBER` and `ONE WORD AND/OR A NUMBER`. Hyphenated words count once. For a number written in words, supply the numeric form and accepted spellings together.
 
 ### `tf-ng` and `yn-ng`
 
@@ -167,7 +169,7 @@ Answer key values are the words: `"TRUE"`, `"FALSE"`, `"NOT GIVEN"`, `"YES"`, `"
 
 ### `matching` — headings, sentence endings, word banks
 
-One shared option bank plus a dropdown per question. This single type covers matching headings (`i`–`xi`), matching sentence endings (`A`–`G`), and Listening word banks — the only difference is what you put in `key`.
+Set `layout` to `grid` or `drag` to select the interaction, and `reusable` to allow multiple assignments of the same option. Without these settings, the renderer infers the layout from the options title and reuse from the instructions and question count.
 
 ```jsonc
 {
@@ -186,7 +188,7 @@ One shared option bank plus a dropdown per question. This single type covers mat
 }
 ```
 
-`key` is what goes in the answer file and what the dropdown shows. For a word bank, make the key the word itself (`{ "key": "Monday", "text": "Monday" }`) so the key file reads naturally.
+`key` identifies the option in the answer file. For a word bank, make the key the word itself (`{ "key": "Monday", "text": "Monday" }`) so the key file reads naturally.
 
 ---
 
@@ -245,17 +247,17 @@ Checked in this order — an exact match is always preferred:
 
 1. **Exact**, after collapsing runs of whitespace.
 2. **Lenient**, which additionally ignores letter case, a trailing `.,;:!?`, curly vs straight quotes, and dash variants. Answers accepted this way are marked "(accepted)" in the review so you can see where you were saved by leniency.
-3. **Leading article**, so `coast` and `the coast` both pass regardless of which the key uses.
+3. **Articles** count towards the word limit. Include permitted variants in the key.
 
 A **spaced slash** separates alternatives inside a single string, so `"verandas / verandahs"` behaves the same as `["verandas", "verandahs"]`. The space is required — `km/h` stays one answer.
 
-An answer number that's missing from the key is reported as a warning on the setup page and marked incorrect. That's deliberate: it stays visible rather than silently vanishing.
+A missing answer or a key with no valid option blocks the start of a test.
 
 ---
 
 ## Band scores
 
-Raw score converts to a band using the official tables — the Listening table for `"type": "listening"`, the Academic Reading table for `"type": "reading"`. If a file has some number of questions other than 40, the raw score is scaled to 40 first and the results page says so.
+Raw score converts to an estimated band using approximate tables — the Listening table for `"type": "listening"`, the Academic Reading table for `"type": "reading"`. If a file has some number of questions other than 40, the raw score is scaled to 40 first and the results page says so.
 
 ---
 

@@ -16,7 +16,8 @@ export function NotesPanel({
   onClose: () => void;
   onSelect: (id: string) => void;
 }) {
-  const notes = useTestStore((s) => s.session?.notes ?? NO_NOTES);
+  const part = useTestStore((s) => s.session?.activePart);
+  const notes = useTestStore((s) => s.session?.notes ?? NO_NOTES).filter((n) => n.part === part);
   const editNote = useTestStore((s) => s.editNote);
   const dropNote = useTestStore((s) => s.dropNote);
 
@@ -75,6 +76,7 @@ export function NotesPanel({
       {note && (
         <>
           <textarea
+            aria-label="Note text"
             ref={textareaRef}
             value={note.text}
             onChange={(e) => editNote(note.id, e.target.value)}
@@ -120,7 +122,7 @@ export function NotesPanel({
 
 /** Header button that reopens the notes panel (video 4:06). */
 export function NotesButton({ onClick }: { onClick: () => void }) {
-  const count = useTestStore((s) => s.session?.notes.length ?? 0);
+  const count = useTestStore((s) => s.session?.notes.filter((n) => n.part === s.session?.activePart).length ?? 0);
   if (count === 0) return null;
 
   return (

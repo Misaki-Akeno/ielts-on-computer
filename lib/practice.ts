@@ -4,7 +4,7 @@ export function findQuestion(test: Test, n: number) {
   for (const part of test.parts) {
     for (const group of part.groups) {
       const numbers = groupQuestionNumbers(group);
-      if (numbers.includes(n)) return { part, group, numbers };
+      if (numbers.includes(n)) return { part, group, numbers: group.type === "mcq-multi" ? numbers : [n] };
     }
   }
 }
@@ -14,7 +14,7 @@ function focusBody(body: Body, n: number): Body {
   const focus = (text: string) =>
     text.replace(/\{\{(\d+)\}\}/g, (placeholder, number: string) =>
       Number(number) === n ? placeholder : "___",
-    );
+    ).replace(/\[(\d+)\]\s*_+/g, (all, number) => Number(number) === n ? all : "___");
   switch (body.kind) {
     case "text":
       return { ...body, lines: body.lines.map(focus) };

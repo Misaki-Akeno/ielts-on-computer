@@ -1,48 +1,12 @@
 "use client";
 
+import { questionRange } from "@/lib/exam";
+import type { Group } from "@/lib/schema";
 import { useTestStore } from "@/lib/store";
 
-export const LETTERS = "ABCDEFGHIJKLMNOP".split("");
+export const LETTERS = "ABCDEFGHIJKLMNOPQRSTUVWXYZ".split("");
 
-/** The flag control described at video 1:03–1:26. */
-export function FlagButton({ n }: { n: number }) {
-  const flagged = useTestStore((s) => s.session?.flagged.includes(n) ?? false);
-  const practice = useTestStore((s) => Boolean(s.session?.practice));
-  const toggleFlag = useTestStore((s) => s.toggleFlag);
-
-  if (practice) return null;
-  return (
-    <button
-      type="button"
-      onClick={() => toggleFlag(n)}
-      aria-pressed={flagged}
-      title={flagged ? `Remove flag from question ${n}` : `Flag question ${n} to review later`}
-      className="shrink-0 rounded p-1 leading-none"
-    >
-      <span className="sr-only">
-        {flagged ? `Remove flag from question ${n}` : `Flag question ${n}`}
-      </span>
-      <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden focusable="false">
-        <path
-          d="M3.5 1v14"
-          stroke="currentColor"
-          strokeWidth="1.6"
-          strokeLinecap="round"
-          fill="none"
-        />
-        <path
-          d="M3.5 2h9l-2 3 2 3h-9z"
-          fill={flagged ? "var(--accent)" : "none"}
-          stroke="currentColor"
-          strokeWidth="1.4"
-          strokeLinejoin="round"
-        />
-      </svg>
-    </button>
-  );
-}
-
-/** Number badge + flag, wrapping a single question's controls. */
+/** Number badge, wrapping a single question's controls. */
 export function QuestionShell({
   n,
   prompt,
@@ -53,40 +17,115 @@ export function QuestionShell({
   children?: React.ReactNode;
 }) {
   return (
-    <div id={`q-${n}`} className="scroll-mt-28 py-3">
+    <div data-question={n} id={`q-${n}`} className="scroll-mt-28 py-3">
       <div className="flex items-start gap-2.5">
-        <span className="mt-0.5 min-w-[1.75rem] shrink-0 text-right font-bold tabular-nums">
-          {n}
-        </span>
+        <span className="mt-0.5 min-w-[1.75rem] shrink-0 text-right font-bold tabular-nums">{n}</span>
         <div className="min-w-0 flex-1">
           {prompt && <p className="leading-relaxed">{prompt}</p>}
           {children}
         </div>
-        <FlagButton n={n} />
       </div>
     </div>
   );
 }
 
-export function Instructions({ text }: { text?: string }) {
-  if (!text) return null;
+export function Judgment({
+  n,
+  prompt,
+  options,
+  first,
+}: {
+  n: number;
+  prompt: string;
+  options: string[];
+  first: number;
+}) {
+  const active = useTestStore((s) => (s.session?.activeQuestion ?? first) === n);
+  const selected = useTestStore((s) => s.session?.responses[n]);
+  const navigate = useTestStore((s) => s.navigate);
+  const part = useTestStore((s) => s.session?.activePart);
+  function expand(row: HTMLElement) {
+    if (part == null || active) return;
+    navigate(part, n);
+    requestAnimationFrame(() => row.parentElement?.scrollIntoView({ block: "nearest" }));
+  }
   return (
-    <div className="mb-4 whitespace-pre-line border-l-4 border-[var(--border-strong)] bg-[var(--bg-panel)] px-4 py-3 text-sm font-medium leading-relaxed">
-      {text}
+    <div className="judgment" data-question={n} data-judgment id={"q-" + n}>
+      <div
+        role="button"
+        tabIndex={0}
+        aria-expanded={active}
+        aria-controls={"choices-" + n}
+        className="statement"
+        onClick={(e) => {
+          if (window.getSelection()?.isCollapsed) expand(e.currentTarget);
+        }}
+        onKeyDown={(e) => {
+          if (e.key === "Enter" || e.key === " ") {
+            e.preventDefault();
+            expand(e.currentTarget);
+          }
+        }}
+      >
+        <strong>{n}</strong>
+        <span>{prompt}</span>
+        {!active && typeof selected === "string" && <strong data-transient>{selected}</strong>}
+      </div>
+      {/* Keeping the text nodes mounted preserves annotation offsets across questions. */}
+      <div hidden={!active} id={"choices-" + n}>
+        <ChoiceList n={n} options={options} lettered={false} />
+      </div>
+    </div>
+  );
+}
+
+export function Instructions({ group, numbers }: { group: Group; numbers: number[] }) {
+  const reading = useTestStore((s) => s.session?.test.type === "reading");
+  const body = group.instructions
+    ?.replace(/^Questions?\s+\d+(?:\s*[-–]\s*\d+)?\s*/i, "")
+    .replace(/In boxes [\d\s–-]+on your answer sheet, write/gi, "Select")
+    .replace(/on your answer sheet/gi, "in the boxes below")
+    .trim();
+  let content: React.ReactNode = body;
+  if (group.type === "tf-ng" || group.type === "yn-ng") {
+    const fact = group.type === "tf-ng";
+    const subject = fact ? "the information" : "the writer's claims";
+    content = (
+      <>
+        Choose <strong>{fact ? "TRUE" : "YES"}</strong> if the statement agrees with {subject}
+        {fact && " given in the text"}, choose <strong>{fact ? "FALSE" : "NO"}</strong> if the statement
+        contradicts {subject}, or choose <strong>NOT GIVEN</strong> if{" "}
+        {fact
+          ? "there is no information on this."
+          : "it is impossible to say what the writer thinks about this."}
+      </>
+    );
+  } else if (group.type === "gap" && group.limit) {
+    const limit = group.limit;
+    const source = limit.match(/\s+from the (?:passage|text|recording)\.?$/i)?.[0];
+    content = (
+      <>
+        {body?.replace(/ below\.$/i, ".")} Write{" "}
+        <strong>{source ? limit.slice(0, -source.length) : limit}</strong>
+        {source?.replace(/\.$/, "") ?? (reading ? " from the text" : "")}{" "}
+        {group.body ? "in each gap." : "for each answer."}
+      </>
+    );
+  }
+  return (
+    <div className="group-instructions">
+      <h3>
+        {numbers.length === 1 ? "Question " : "Questions "}
+        {questionRange(numbers)}
+      </h3>
+      {content && <p className="whitespace-pre-line">{content}</p>}
     </div>
   );
 }
 
 /** A short-answer input. Shared by standalone gaps and `{{n}}` placeholders. */
-export function GapInput({
-  n,
-  inline,
-  width,
-}: {
-  n: number;
-  inline?: boolean;
-  width?: string;
-}) {
+export function GapInput({ n, inline }: { n: number; inline?: boolean }) {
+  const active = useTestStore((s) => s.session?.activeQuestion === n);
   const value = useTestStore((s) => {
     const v = s.session?.responses[n];
     return typeof v === "string" ? v : "";
@@ -94,37 +133,31 @@ export function GapInput({
   const answer = useTestStore((s) => s.answer);
 
   return (
-    <span className={inline ? "inline-flex max-w-full items-baseline gap-1.5" : "flex items-baseline gap-2"}>
-      {inline && (
-        <span className="shrink-0 rounded bg-[var(--bg-panel)] px-1.5 font-bold tabular-nums">{n}</span>
-      )}
+    <span
+      id={inline ? "q-" + n : undefined}
+      data-question={n}
+      className={inline ? "inline-flex max-w-full items-baseline" : "flex items-baseline gap-2"}
+    >
       <input
         type="text"
+        placeholder={inline ? String(n) : undefined}
+        autoFocus={active && inline}
+        data-active={active}
         aria-label={`Answer for question ${n}`}
         value={value}
         onChange={(e) => answer(n, e.target.value)}
         autoComplete="off"
+        autoCapitalize="off"
         autoCorrect="off"
         spellCheck={false}
-        className="min-w-0 max-w-full rounded px-2 py-1"
-        style={{ width: width ?? (inline ? "10rem" : "18rem") }}
+        className={inline ? "inline-answer" : "short-answer"}
       />
     </span>
   );
 }
 
 /** Radio group used by mcq, tf-ng and yn-ng. */
-export function ChoiceList({
-  n,
-  options,
-  lettered,
-  compact,
-}: {
-  n: number;
-  options: string[];
-  lettered: boolean;
-  compact?: boolean;
-}) {
+export function ChoiceList({ n, options, lettered }: { n: number; options: string[]; lettered: boolean }) {
   const selected = useTestStore((s) => {
     const v = s.session?.responses[n];
     return typeof v === "string" ? v : "";
@@ -132,16 +165,19 @@ export function ChoiceList({
   const answer = useTestStore((s) => s.answer);
 
   return (
-    <div className={compact ? "mt-2 flex flex-wrap gap-2" : "mt-2 space-y-1"}>
+    <div className={lettered ? "mt-1" : "judgment-options"}>
       {options.map((option, i) => {
         const value = lettered ? LETTERS[i] : option;
         const checked = selected === value;
         return (
           <label
             key={value}
+            onClick={(e) => {
+              if (!window.getSelection()?.isCollapsed) e.preventDefault();
+            }}
             className={`flex cursor-pointer items-start gap-2.5 rounded px-2.5 py-1.5 ${
               checked ? "bg-[var(--bg-panel)]" : ""
-            } ${compact ? "border border-[var(--border)]" : ""}`}
+            } `}
           >
             <input
               type="radio"

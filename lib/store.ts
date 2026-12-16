@@ -2,8 +2,9 @@
 
 import { create } from "zustand";
 import type { AnswerKey, Test } from "./schema";
-import type { Annotation, Note } from "./words";
+import { addHighlight, type Annotation, type Note, type Area } from "./words";
 import type { ResponseMap, ScoreReport } from "./scoring";
+import { groupQuestionNumbers } from "./schema";
 import { score } from "./scoring";
 
 export type Contrast = "bw" | "wb" | "yb";
@@ -11,10 +12,10 @@ export type TextSize = "regular" | "large" | "xlarge";
 
 export type Phase = "idle" | "running" | "finished";
 
-type Session = {
+export type Session = {
   test: Test;
   key: AnswerKey;
-  /** Wall-clock deadline for exams. Single-question practice is untimed. */
+  /** Reading and final review use a deadline. Listening follows the recording. */
   endsAt: number | null;
   practice?: {
     returnTo: string;
@@ -24,6 +25,10 @@ type Session = {
   highlights: Annotation[];
   notes: Note[];
   activePart: number;
+  activeQuestion: number;
+  position: number;
+  durations: number[];
+  endedBy?: "manual" | "time";
   /** Which listening part is currently playing; -1 once audio has finished. */
   audioPart: number;
   volume: number;
@@ -45,16 +50,23 @@ type State = {
   textSize: TextSize;
   splitRatio: number;
 
-  start: (test: Test, key: AnswerKey, practice?: Session["practice"]) => void;
+  start: (
+    test: Test,
+    key: AnswerKey,
+    practice?: Session["practice"],
+    durations?: number[],
+    volume?: number,
+  ) => void;
   answer: (n: number, value: string | string[] | undefined) => void;
   toggleFlag: (n: number) => void;
-  setActivePart: (part: number) => void;
-  setAudioPart: (part: number) => void;
+  navigate: (part: number, question?: number) => void;
+  checkpoint: (part: number, position: number) => void;
+  advanceAudio: (part: number) => void;
   setVolume: (v: number) => void;
 
-  addHighlightRange: (start: number, end: number) => void;
-  dropHighlightAt: (index: number) => void;
-  addNoteRange: (start: number, end: number) => string;
+  addHighlightRange: (area: Area, start: number, end: number) => void;
+  clearAnnotations: (area: Area, start?: number, end?: number) => void;
+  addNoteRange: (area: Area, start: number, end: number) => string;
   editNote: (id: string, text: string) => void;
   dropNote: (id: string) => void;
 
@@ -93,7 +105,7 @@ function savePrefs(p: Prefs): void {
 
 /**
  * The session is mirrored to sessionStorage so an accidental refresh mid-test
- * doesn't lose answers. It is not a saved-test library: it clears on submit
+ * doesn't lose answers. It is not a saved-test library: only the most recent run is kept
  * and never outlives the tab.
  */
 function saveSession(session: Session | null): void {
@@ -112,7 +124,18 @@ export function loadStoredSession(): Session | null {
     const raw = window.sessionStorage.getItem(SESSION_KEY);
     if (!raw) return null;
     const parsed = JSON.parse(raw) as Session;
-    if (parsed.endsAt !== null && parsed.endsAt <= Date.now()) return null;
+    parsed.position ??= 0;
+    if (!parsed.durations && parsed.test.type === "listening" && parsed.audioPart > 0 && !parsed.practice) {
+      parsed.endsAt = null;
+      const tracks = parsed.test.audio ?? [];
+      parsed.durations = tracks.map(() => Math.max(0, parsed.test.durationSeconds - 120) / tracks.length);
+    }
+    parsed.durations ??= [];
+    parsed.activeQuestion ??= groupQuestionNumbers(
+      parsed.test.parts.find((p) => p.part === parsed.activePart)!.groups[0],
+    )[0];
+    parsed.notes = parsed.notes.filter((n) => n.area);
+    parsed.highlights = parsed.highlights.filter((a) => a.area);
     return parsed;
   } catch {
     return null;
@@ -120,11 +143,9 @@ export function loadStoredSession(): Session | null {
 }
 
 /** Mutates the session in place and persists, keeping the two in step. */
-function withSession(
-  state: State,
-  update: (s: Session) => Session,
-): Partial<State> {
-  if (!state.session) return {};
+function withSession(state: State, update: (s: Session) => Session): Partial<State> {
+  if (!state.session || state.phase !== "running") return {};
+  if (state.session.endsAt !== null && Date.now() >= state.session.endsAt) return {};
   const next = update(state.session);
   saveSession(next);
   return { session: next };
@@ -140,11 +161,11 @@ export const useTestStore = create<State>((set, get) => ({
   textSize: "regular",
   splitRatio: 0.5,
 
-  start: (test, key, practice) => {
+  start: (test, key, practice, durations = [], volume = 0.8) => {
     const session: Session = {
       test,
       key,
-      endsAt: practice ? null : Date.now() + test.durationSeconds * 1000,
+      endsAt: practice || test.type === "listening" ? null : Date.now() + test.durationSeconds * 1000,
       practice,
       responses: {},
       flagged: [],
@@ -152,7 +173,10 @@ export const useTestStore = create<State>((set, get) => ({
       notes: [],
       activePart: test.parts[0]?.part ?? 1,
       audioPart: test.type === "listening" ? (test.audio?.[0]?.part ?? -1) : -1,
-      volume: 0.8,
+      volume,
+      activeQuestion: groupQuestionNumbers(test.parts[0].groups[0])[0],
+      durations,
+      position: 0,
     };
     saveSession(session);
     set({ phase: "running", session, report: null, endedBy: null });
@@ -176,47 +200,66 @@ export const useTestStore = create<State>((set, get) => ({
       })),
     ),
 
-  setActivePart: (part) => set((state) => withSession(state, (s) => ({ ...s, activePart: part }))),
-  setAudioPart: (part) => set((state) => withSession(state, (s) => ({ ...s, audioPart: part }))),
-  setVolume: (v) => set((state) => withSession(state, (s) => ({ ...s, volume: v }))),
-
-  addHighlightRange: (start, end) =>
+  navigate: (part, question) =>
     set((state) =>
       withSession(state, (s) => {
-        // Merge with any highlight this one touches, so adjacent runs coalesce.
-        let lo = start;
-        let hi = end;
-        const kept = s.highlights.filter((a) => {
-          if (a.start <= end + 1 && start <= a.end + 1) {
-            lo = Math.min(lo, a.start);
-            hi = Math.max(hi, a.end);
-            return false;
-          }
-          return true;
-        });
+        const target = s.test.parts.find((p) => p.part === part);
+        if (!target) return s;
         return {
           ...s,
-          highlights: [...kept, { id: `hl-${lo}-${hi}-${Date.now()}`, start: lo, end: hi }].sort(
-            (x, y) => x.start - y.start,
-          ),
+          activePart: part,
+          activeQuestion: question ?? groupQuestionNumbers(target.groups[0])[0],
         };
       }),
     ),
+  checkpoint: (part, position) =>
+    set((state) => withSession(state, (s) => (s.audioPart === part ? { ...s, position } : s))),
+  advanceAudio: (part) =>
+    set((state) =>
+      withSession(state, (s) => {
+        if (s.audioPart !== part || part < 0) return s;
+        const tracks = s.test.audio ?? [];
+        const next = tracks[tracks.findIndex((t) => t.part === part) + 1];
+        if (!next) return { ...s, audioPart: -1, position: 0, endsAt: Date.now() + 120_000 };
+        const target = s.test.parts.find((p) => p.part === next.part);
+        if (!target) return { ...s, audioPart: next.part, position: 0 };
+        return {
+          ...s,
+          activePart: next.part,
+          activeQuestion: groupQuestionNumbers(target.groups[0])[0],
+          audioPart: next.part,
+          position: 0,
+        };
+      }),
+    ),
+  setVolume: (volume) => set((state) => withSession(state, (s) => ({ ...s, volume }))),
 
-  dropHighlightAt: (index) =>
+  addHighlightRange: (area, start, end) =>
     set((state) =>
       withSession(state, (s) => ({
         ...s,
-        highlights: s.highlights.filter((a) => index < a.start || index > a.end),
+        highlights: addHighlight(s.highlights, s.activePart, area, start, end),
       })),
     ),
+  clearAnnotations: (area, start, end) =>
+    set((state) =>
+      withSession(state, (s) => {
+        const keep = (a: Annotation) =>
+          a.part !== s.activePart ||
+          a.area !== area ||
+          (start !== undefined && end !== undefined && (a.end <= start || a.start >= end));
+        return { ...s, highlights: s.highlights.filter(keep), notes: s.notes.filter(keep) };
+      }),
+    ),
 
-  addNoteRange: (start, end) => {
-    const id = `note-${start}-${end}-${Date.now()}`;
+  addNoteRange: (area, start, end) => {
+    const id = `note-${get().session?.activePart}-${area}-${start}-${end}-${Date.now()}`;
     set((state) =>
       withSession(state, (s) => ({
         ...s,
-        notes: [...s.notes, { id, start, end, text: "" }].sort((a, b) => a.start - b.start),
+        notes: [...s.notes, { id, part: s.activePart, area, start, end, text: "" }].sort(
+          (a, b) => a.start - b.start,
+        ),
       })),
     );
     return id;
@@ -231,9 +274,7 @@ export const useTestStore = create<State>((set, get) => ({
     ),
 
   dropNote: (id) =>
-    set((state) =>
-      withSession(state, (s) => ({ ...s, notes: s.notes.filter((n) => n.id !== id) })),
-    ),
+    set((state) => withSession(state, (s) => ({ ...s, notes: s.notes.filter((n) => n.id !== id) }))),
 
   setContrast: (contrast) => {
     savePrefs({ ...prefsOf(get()), contrast });
@@ -250,10 +291,12 @@ export const useTestStore = create<State>((set, get) => ({
 
   submit: (reason) => {
     const { session } = get();
-    if (!session) return;
+    if (!session || get().phase !== "running") return;
     const report = score(session.test, session.key, session.responses);
-    saveSession(null);
-    set({ phase: "finished", report, endedBy: reason });
+    if (session.endsAt !== null && session.endsAt <= Date.now()) reason = "time";
+    const finished = { ...session, endedBy: reason };
+    saveSession(finished);
+    set({ phase: "finished", session: finished, report, endedBy: reason });
   },
 
   reset: () => {
@@ -273,10 +316,19 @@ function prefsOf(s: State): Prefs {
 export function hydrateStore(): void {
   const prefs = loadPrefs();
   const stored = loadStoredSession();
+  const expired = stored?.endsAt != null && stored.endsAt <= Date.now();
+  const endedBy = stored?.endedBy ?? (expired ? "time" : null);
   useTestStore.setState({
     ...prefs,
     hydrated: true,
-    ...(stored ? { phase: "running" as const, session: stored } : {}),
+    ...(stored
+      ? {
+          phase: endedBy ? ("finished" as const) : ("running" as const),
+          session: stored,
+          endedBy,
+          report: endedBy ? score(stored.test, stored.key, stored.responses) : null,
+        }
+      : {}),
   });
 }
 

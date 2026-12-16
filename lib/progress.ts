@@ -14,13 +14,7 @@ export function navEntries(test: Test): NavEntry[] {
     .sort((a, b) => a.n - b.n);
 }
 
-/**
- * Which questions count as answered, for the nav-bar underline (video 0:55).
- *
- * `mcq-multi` stores one array against the first number in its range, so the
- * whole range lights up together once the required number of options is
- * chosen — the group is not partially answerable.
- */
+/** Each chosen option fills one numbered slot. */
 export function answeredSet(test: Test, responses: ResponseMap): Set<number> {
   const answered = new Set<number>();
 
@@ -31,7 +25,7 @@ export function answeredSet(test: Test, responses: ResponseMap): Set<number> {
       if (group.type === "mcq-multi") {
         const value = responses[numbers[0]];
         const chosen = Array.isArray(value) ? value.length : 0;
-        if (chosen >= group.pick) for (const n of numbers) answered.add(n);
+        for (const n of numbers.slice(0, chosen)) answered.add(n);
         continue;
       }
 

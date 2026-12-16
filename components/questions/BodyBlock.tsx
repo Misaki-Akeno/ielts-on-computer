@@ -9,7 +9,7 @@ import { GapInput } from "./parts";
  * answer input. This is what lets notes, tables and flow charts reuse the
  * `gap` group type instead of needing one group type each.
  */
-export function BodyBlock({ body }: { body: Body }) {
+export function BodyBlock({ body, slot }: { body: Body; slot?: (n: number) => React.ReactNode }) {
   switch (body.kind) {
     case "text":
       return (
@@ -43,13 +43,13 @@ export function BodyBlock({ body }: { body: Body }) {
 
     case "notes":
       return (
-        <div className="rounded border border-[var(--border)] p-4">
-          {body.heading && <p className="mb-3 font-bold">{body.heading}</p>}
-          <ul className="space-y-2 leading-loose">
+        <div className="note-body">
+          {body.heading && <p className="note-heading">{body.heading}</p>}
+          <ul className="note-items">
             {body.items.map((item, i) => (
               <li key={i} style={{ paddingLeft: `${item.indent * 1.5}rem` }}>
                 {item.indent > 0 && <span aria-hidden className="mr-2">•</span>}
-                <Interpolated text={item.text} />
+                <Interpolated text={item.text} slot={slot} />
               </li>
             ))}
           </ul>
@@ -111,15 +111,17 @@ export function BodyBlock({ body }: { body: Body }) {
  * Splits text on `{{n}}` and newlines, substituting inputs and line breaks.
  * Everything else renders verbatim.
  */
-function Interpolated({ text }: { text: string }) {
-  const withGaps = text.split(/(\{\{\d+\}\})/g);
+function Interpolated({ text, slot }: { text: string; slot?: (n: number) => React.ReactNode }) {
+  const source = slot ? text.replace(/\[(\d+)\]\s*_+/g, "{{$1}}") : text;
+  const withGaps = source.split(/(\{\{\d+\}\})/g);
 
   return (
     <>
       {withGaps.map((chunk, i) => {
         const gap = chunk.match(/^\{\{(\d+)\}\}$/);
+        if (gap && slot) return <Fragment key={i}>{slot(Number(gap[1]))}</Fragment>;
         if (gap) {
-          return <GapInput key={i} n={Number(gap[1])} inline width="9rem" />;
+          return <GapInput key={i} n={Number(gap[1])} inline />;
         }
         // Preserve authored line breaks inside a single cell or note item.
         return (

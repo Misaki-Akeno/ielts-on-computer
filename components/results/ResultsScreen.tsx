@@ -20,8 +20,6 @@ export function ResultsScreen() {
   const [filter, setFilter] = useState<Filter>("all");
 
   useEffect(() => {
-    // Results are never persisted, so a refresh here legitimately goes home —
-    // but only once hydration has settled.
     if (hydrated && report === null) router.replace("/");
     // Leaving fullscreen makes the review readable at a normal window size.
     if (document.fullscreenElement) void document.exitFullscreen().catch(() => {});
@@ -69,7 +67,7 @@ export function ResultsScreen() {
       </header>
 
       <section className={"mt-6 grid gap-4 " + (practice ? "sm:max-w-64" : "sm:grid-cols-3")}>
-        {!practice && <Tile label="Band score" value={formatBand(report.band)} big />}
+        {!practice && <Tile label="Estimated band" value={formatBand(report.band)} big />}
         <Tile label={practice ? "Correct answers" : "Raw score"} value={report.raw + " / " + report.total} big />
         {!practice && <Tile label="Incorrect" value={String(wrong)} big />}
       </section>

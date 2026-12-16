@@ -48,7 +48,7 @@ export function SplitPane({
   }, [apply]);
 
   return (
-    <div ref={containerRef} className={"flex min-h-0 flex-1 " + (stackOnMobile ? "flex-col md:flex-row" : "")}>
+    <div ref={containerRef} className={"flex min-h-0 min-w-0 flex-1 " + (stackOnMobile ? "flex-col md:flex-row" : "")}>
       <div className="min-h-0 min-w-0 overflow-hidden" style={{ flexBasis: `${ratio * 100}%` }}>
         {left}
       </div>
@@ -57,6 +57,7 @@ export function SplitPane({
         role="separator"
         aria-orientation="vertical"
         aria-label="Resize passage and questions"
+        aria-valuemin={20} aria-valuemax={80} aria-valuenow={Math.round(ratio * 100)}
         tabIndex={0}
         onMouseDown={() => {
           dragging.current = true;
@@ -68,10 +69,10 @@ export function SplitPane({
           if (e.key === "ArrowLeft") setSplitRatio(Math.max(0.2, ratio - 0.02));
           if (e.key === "ArrowRight") setSplitRatio(Math.min(0.8, ratio + 0.02));
         }}
-        className={"group w-2 shrink-0 cursor-col-resize bg-[var(--border)] hover:bg-[var(--border-strong)] "
+        className={"exam-divider "
           + (stackOnMobile ? "hidden md:block" : "")}
       >
-        <div className="mx-auto h-full w-px bg-[var(--bg-panel)] opacity-60" />
+        <span aria-hidden>⋮</span>
       </div>
 
       <div className="min-h-0 min-w-0 flex-1 overflow-hidden">{right}</div>

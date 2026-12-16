@@ -16,8 +16,11 @@ import {
   type ValidationIssue,
 } from "@/lib/schema";
 import { NO_AUDIO, useTestStore } from "@/lib/store";
-import { formatDuration } from "@/lib/useTimer";
+import { formatClock, formatDuration } from "@/lib/useTimer";
 import { PracticeSettings, type PracticeMode } from "./PracticeSettings";
+import { ExamBriefing } from "./ExamBriefing";
+import { listeningTime } from "@/lib/exam";
+import { useFullscreen } from "@/lib/useFullscreen";
 import { StartLayout } from "./StartLayout";
 
 type Catalog = { courses: Course[]; error?: string };
@@ -39,6 +42,8 @@ export function SetupPage({ type }: { type: TestType }) {
   const [testId, setTestId] = useState<string | null>(null);
   const [mode, setMode] = useState<PracticeMode>("exam");
   const [question, setQuestion] = useState<number | null>(null);
+  const { enter } = useFullscreen();
+  const [briefing, setBriefing] = useState(false);
   const [starting, setStarting] = useState(false);
 
   useEffect(() => {
@@ -123,7 +128,9 @@ export function SetupPage({ type }: { type: TestType }) {
     ? "Questions " + selectedNumbers[0] + "–" + selectedNumbers.at(-1)
     : "Question " + selectedNumbers[0];
 
-  function onStart() {
+  const duration = test?.type === "listening" ? (audioReady ? formatClock(listeningTime(audio.durations, 0, 0)) + " including check time" : "Loading…") : formatDuration(test?.durationSeconds ?? 0);
+
+  function onStart(volume = 0.8) {
     if (!test || !key || !audioReady || !course || !entry) return;
     if (mode === "question") {
       const practice = selectPracticeQuestion(test, selectedNumbers[0]);
@@ -136,11 +143,16 @@ export function SetupPage({ type }: { type: TestType }) {
       });
       start(practice, practiceAnswerKey(key, practice), { returnTo: "/setup/" + type + "?" + params });
     } else {
-      start(test, key);
+      void enter();
+      start(test, key, undefined, audio.durations, volume);
     }
     setStarting(true);
-    router.push("/test");
+    router.replace("/test");
   }
+
+  if (starting) return <main className="p-8" role="status">Starting…</main>;
+  if (briefing && test && audioReady) return <ExamBriefing test={test} duration={duration}
+    onStart={onStart} onBack={() => setBriefing(false)} />;
 
   return (
     <StartLayout type={type} courseId={requestedCourse}>
@@ -224,7 +236,7 @@ export function SetupPage({ type }: { type: TestType }) {
             <div className="text-sm leading-relaxed">
               <p className="font-medium">
                 {mode === "exam"
-                  ? test.parts.flatMap((part) => part.groups.flatMap(groupQuestionNumbers)).length + " questions · " + formatDuration(test.durationSeconds)
+                  ? test.parts.flatMap((part) => part.groups.flatMap(groupQuestionNumbers)).length + " questions · " + duration
                   : questionLabel + " · Untimed"}
               </p>
               {audioMessage && (
@@ -233,11 +245,11 @@ export function SetupPage({ type }: { type: TestType }) {
             </div>
             <button
               type="button"
-              disabled={!key || !audioReady || starting}
-              onClick={onStart}
+              disabled={!key || !audioReady}
+              onClick={() => mode === "exam" ? setBriefing(true) : onStart()}
               className="w-full rounded-lg bg-accent px-5 py-2.5 text-sm font-semibold text-accent-fg transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50 sm:w-auto"
             >
-              {starting ? "Starting…" : mode === "question" ? "Start practice" : "Start test"}
+              {mode === "question" ? "Start practice" : "Continue"}
               <span aria-hidden className="ml-2">→</span>
             </button>
           </div>
@@ -248,17 +260,17 @@ export function SetupPage({ type }: { type: TestType }) {
 }
 
 function useAudioCheck(tracks: NonNullable<Test["audio"]>) {
-  const [states, setStates] = useState<Record<string, "ok" | "failed">>({});
+  const [states, setStates] = useState<Record<string, number | "failed">>({});
   useEffect(() => {
     let cancelled = false;
     const elements = tracks.map(({ url }) => {
       const el = new Audio();
-      const settle = (status: "ok" | "failed") => {
+      const settle = (status: number | "failed") => {
         if (!cancelled) setStates((previous) => previous[url] === status ? previous : { ...previous, [url]: status });
       };
       el.preload = "auto";
-      el.addEventListener("canplay", () => settle("ok"), { once: true });
-      el.addEventListener("canplaythrough", () => settle("ok"), { once: true });
+      el.addEventListener("canplay", () => settle(Number.isFinite(el.duration) && el.duration > 0 ? el.duration : "failed"), { once: true });
+      el.addEventListener("canplaythrough", () => settle(Number.isFinite(el.duration) && el.duration > 0 ? el.duration : "failed"), { once: true });
       el.addEventListener("error", () => settle("failed"), { once: true });
       el.src = url;
       el.load();
@@ -272,5 +284,9 @@ function useAudioCheck(tracks: NonNullable<Test["audio"]>) {
       }
     };
   }, [tracks]);
-  return { ready: tracks.every(({ url }) => states[url] === "ok"), problem: tracks.find(({ url }) => states[url] === "failed") };
+  const durations = tracks.map(({ url, endSeconds }) => {
+    const duration = states[url];
+    return typeof duration === "number" ? Math.min(endSeconds ?? duration, duration) : 0;
+  });
+  return { durations, ready: durations.every((d) => d > 0), problem: tracks.find(({ url }) => states[url] === "failed") };
 }

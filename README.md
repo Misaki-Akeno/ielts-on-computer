@@ -2,11 +2,9 @@
 
 # IELTS on Computer — Practice
 
-**A faithful practice harness for the computer-delivered IELTS Listening and Academic Reading tests.**
+**Local practice for IELTS Listening and Academic Reading on computer.**
 
-Bring your own question papers as JSON. Sit them under exam conditions. Get a band score.
-
-**[Try it live →](https://ielts-on-computer.netlify.app/)**
+Bring your own question papers as JSON. Sit them under exam conditions. Review your answers and estimated band.
 
 [Getting started](#getting-started) · [File format](docs/FORMAT.md) · [What it reproduces](#what-it-reproduces) · [Architecture](#architecture)
 
@@ -15,7 +13,6 @@ Bring your own question papers as JSON. Sit them under exam conditions. Get a ba
 ![TypeScript](https://img.shields.io/badge/TypeScript-5-3178c6?logo=typescript&logoColor=white)
 ![Tailwind CSS](https://img.shields.io/badge/Tailwind-4-38bdf8?logo=tailwindcss&logoColor=white)
 ![License](https://img.shields.io/badge/license-MIT-green)
-[![Live demo](https://img.shields.io/badge/live%20demo-ielts--on--computer.netlify.app-38bdf8)](https://ielts-on-computer.netlify.app/)
 
 </div>
 
@@ -23,44 +20,31 @@ Bring your own question papers as JSON. Sit them under exam conditions. Get a ba
 
 ## Why this exists
 
-Most IELTS practice material is a PDF. The real test is not a PDF — it is a specific piece of
-software with a countdown timer you cannot pause, a navigation bar that tracks what you have
-answered, text you highlight by dragging, and audio that plays exactly once and then is gone.
-Practising the questions without practising the interface leaves a gap on test day.
-
-This project closes that gap. The interface is modelled directly on the official
-[*IELTS on computer — Quick Guide*](https://www.youtube.com/watch?v=4_dCncUPBO4) walkthrough,
-feature by feature, down to the three contrast modes and the moment the screen changes colour with
-one minute remaining.
-
-The test runs in your browser. Your local question and answer files are served from your course
-library, and your responses stay in the browser session.
+Use a local course to practise one question or sit a full timed section. The exam controls
+follow the [mainland China test-day guidance](https://www.chinaielts.org/book-ielts/test-day/process-ielts)
+and [computer test overview](https://www.chinaielts.org/about-ielts/computer). This independent
+practice app uses a simulated candidate and a local sound check. Centre software can vary.
 
 ---
 
 ## Getting started
 
-The app is deployed at **<https://ielts-on-computer.netlify.app/>** — nothing to install, and your
-files still never leave your browser. To run it yourself:
-
-**Requirements:** Node.js 20 or later.
+Use Node.js 20.9+ and a current desktop browser with the CSS Custom Highlight API.
 
 ```bash
-git clone https://github.com/aknahin/ielts-on-computer.git
-cd ielts-on-computer
-npm install
-npm run dev
+npm ci
+npm run dev -- --hostname 127.0.0.1
 ```
 
-Open <http://localhost:3000>.
+Open <http://127.0.0.1:3000>. Keep private test materials on your machine.
+Anyone who can reach the server can request files under `public/`, including answer keys.
 
 ### Taking a test
 
-1. Choose **Listening** or **Reading**.
-2. Choose a course, test and practice mode. For Listening, the recordings are checked before the
-   test can begin.
-3. Press **Start test** for a timed, fullscreen exam or **Start practice** for untimed practice.
-4. Submit to see the answer review. Timed tests also show your band score and a per-part breakdown.
+1. Select Listening or Reading, a course, a paper and a practice mode.
+2. For a full test, confirm the section and adjust Settings. Listening includes a headphone check.
+3. Start Test requests fullscreen. The timer starts with the test.
+4. Use Help to see the instructions or end a practice test early. After submission, review the answers and save a PDF if needed.
 
 The Reading setup offers a 12-question demo when you have yet to register a Reading course. Its
 files are available as examples:
@@ -94,26 +78,18 @@ with linked answer numbers are practised together.
 
 ## What it reproduces
 
-The interface follows the official [*IELTS on computer — Quick Guide*](https://www.youtube.com/watch?v=4_dCncUPBO4)
-walkthrough feature by feature: the countdown timer fixed to a wall-clock deadline so it survives
-tab throttling and sleep, part instructions in their bordered box, the navigation bar listing every
-question number grouped by part with arrows between them, the underline that appears beneath a
-number once it is answered, flagging and jumping back to flagged questions, the options menu
-available throughout, all three contrast modes (black on white, white on black, yellow on black)
-and three text sizes, the volume slider that is the only audio control exposed during a Listening
-test, test instructions reachable at any point, drag-to-select highlighting with click-to-delete,
-notes anchored to the selected text that autosave and reopen and take two steps to delete, the
-top band changing colour with one minute left, and the test submitting itself when the clock
-reaches zero. Listening audio plays each part back to back with no gap and offers no pause, seek or
-replay — matching the real exam, where you hear each recording once.
+| Feature | Behaviour |
+| --- | --- |
+| Reading | Independently scrolling panes, a draggable divider and alerts at 10 and 5 minutes. Select a statement to expand its TRUE/FALSE or YES/NO options. |
+| Listening | One pass through the audio, volume at the top right, playback checkpoints and two minutes for final review |
+| Navigation | Select a number under its Part, use the arrows or tick Review to circle the number. Empty gaps show their question number until focused. |
+| Timer | Hover for the exact time. Hide covers the test while the clock and any audio continue. Open Help for full screen or early submission. |
+| Annotations | Select text and right-click. Highlights and notes are scoped to one passage or question pane. Clear all affects the current pane. |
+| Matching | Drag or click to place options. Paragraph and map labels can use a grid. |
+| Accessibility | Three contrast modes and text sizes, keyboard focus and reduced motion |
 
-### Two deliberate departures
-
-Both exist because this is a practice tool, not an exam:
-
-- **Submit test** in the options menu, so you can end a run early. The real exam has no such control.
-- **Replayable audio on the results page**, so you can re-listen to what you missed. During the
-  test it is not replayable.
+The playback clock follows the recording so a failed load can be retried at the saved position.
+The final check uses a wall-clock deadline. Single-question practice is untimed and permits audio replay.
 
 ---
 
@@ -152,12 +128,12 @@ A test is two JSON files: the paper and the answer key.
 }
 ```
 
-Six group types cover every IELTS question format:
+The renderer supports six question groups.
 
 | Type | Used for |
 | :-- | :-- |
 | `mcq` | Multiple choice, one answer |
-| `mcq-multi` | "Choose TWO letters, A–E" — graded as a set across a number range |
+| `mcq-multi` | "Choose TWO letters, A–E" — one mark per correct selection, in either order |
 | `gap` | Sentence, note, table, form and flow-chart completion |
 | `tf-ng` | TRUE / FALSE / NOT GIVEN |
 | `yn-ng` | YES / NO / NOT GIVEN |
@@ -176,7 +152,7 @@ Marking is deliberately forgiving in the ways IELTS is, and strict in the ways i
 - Alternatives via an array, or a spaced slash inside one string (`"verandas / verandahs"`).
   The space matters — `km/h` stays a single answer.
 - Case, extra whitespace, trailing punctuation, and curly-versus-straight quotes are ignored.
-- A leading article is optional, so `coast` and `the coast` both pass.
+- Word limits apply to gaps. List accepted article variants and number spellings explicitly in the key.
 - Anything accepted only after normalisation is flagged **(accepted)** in the review, so you can
   see where leniency saved you.
 
@@ -184,8 +160,7 @@ Marking is deliberately forgiving in the ways IELTS is, and strict in the ways i
 
 ## Architecture
 
-Static Next.js App Router pages, entirely client-rendered. No server, no database, no network calls
-beyond fetching the audio URLs you supply.
+Next.js App Router pages load the catalog, test files, images and audio from their configured URLs. Scoring runs locally.
 
 ```
 app/                    Routes: home, setup/[type], test, results
@@ -197,42 +172,29 @@ components/
 lib/
   schema.ts             Zod schemas — the single source of truth for the file format
   scoring.ts            Answer normalisation and marking
-  bandTables.ts         Official raw-score → band conversion
+  bandTables.ts         Indicative raw-score → band conversion
   words.ts              Passage tokeniser and the annotation model
   store.ts              Zustand session state
 ```
 
-Three decisions worth calling out:
-
-**Highlighting is integer ranges, not DOM ranges.** Passage text is tokenised into word spans with
-stable global indices, so an annotation is just `{ start, end }`. Rendering becomes pure derived
-state — immune to React re-renders, and unaffected when the reader switches contrast or text size
-mid-test. The usual approach, mutating DOM `Range` objects, breaks on all three.
-
-**The timer targets a wall-clock deadline** rather than decrementing a counter, so a throttled
-background tab or a sleeping laptop cannot buy you extra time.
-
-**Audio is preflighted before the test starts.** Because playback cannot be paused, a recording
-that fails to load halfway through Part 3 would be unrecoverable. Every URL must be reachable
-before **Start test** unlocks.
-
 ### Development
 
 ```bash
-npm run dev      # dev server
-npm run build    # production build
-npm run lint     # eslint
-npx tsc --noEmit # typecheck
+npm run lint
+npx tsc --noEmit
+npm test
+npm run build
 ```
+
+The tests cover the built-in examples and automatically include the local Cambridge 20
+papers when installed. They check every question anchor, each single-question selection,
+answers, word limits, partial credit, annotations and session recovery.
 
 ### Data and persistence
 
-| What | Where | Lifetime |
-| :-- | :-- | :-- |
-| Contrast and text size | `localStorage` | Persists across sessions |
-| In-progress test | `sessionStorage` | Survives an accidental refresh; cleared on submit |
-| Question files | Memory | Loaded fresh each run, never persisted |
-| Results | Memory | Lost on navigation — use **Print / save PDF** to keep them |
+Contrast, text size and split ratio are kept in local storage. The latest paper, key, answers,
+notes, playback checkpoint and submission status are kept in the current tab's session storage.
+Refreshing the results page reconstructs the score. Starting a new test replaces the previous session.
 
 ---
 
@@ -240,7 +202,6 @@ npx tsc --noEmit # typecheck
 
 - [ ] General Training Reading band table
 - [ ] Writing and Speaking modules
-- [ ] Drag-and-drop for matching questions, as an alternative to the dropdown
 - [ ] Import from a local audio file rather than a URL
 
 ---

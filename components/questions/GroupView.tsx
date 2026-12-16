@@ -1,36 +1,39 @@
 "use client";
 
+import { useState } from "react";
 import Image from "next/image";
-import type { Group } from "@/lib/schema";
-import { NO_SELECTION, useTestStore } from "@/lib/store";
+import { groupQuestionNumbers, placeholdersIn, type Group } from "@/lib/schema";
+import { NO_RESPONSES, NO_SELECTION, useTestStore } from "@/lib/store";
 import { BodyBlock } from "./BodyBlock";
-import { ChoiceList, FlagButton, GapInput, Instructions, LETTERS, QuestionShell } from "./parts";
+import { ChoiceList, GapInput, Instructions, Judgment, LETTERS, QuestionShell } from "./parts";
 
 const TF_NG = ["TRUE", "FALSE", "NOT GIVEN"];
 const YN_NG = ["YES", "NO", "NOT GIVEN"];
 
 export function GroupView({ group }: { group: Group }) {
+  const numbers = groupQuestionNumbers(group);
   return (
-    <section className="border-t border-[var(--border)] py-6 first:border-t-0">
-      <Instructions text={group.instructions} />
+    <section className="question-group">
+      <Instructions group={group} numbers={numbers} />
       {group.intro && <p className="mb-4 font-semibold leading-relaxed">{group.intro}</p>}
-      {group.image && (
-        <Image
-          src={group.image.src}
-          alt={group.image.alt}
-          width={group.image.width}
-          height={group.image.height}
-          unoptimized
-          className="mb-5 h-auto max-w-full"
-        />
-      )}
-      <GroupBody group={group} />
+      <div className={group.image ? "diagram-layout" : undefined}>
+        {group.image && (
+          <Image
+            src={group.image.src}
+            alt={group.image.alt}
+            width={group.image.width}
+            height={group.image.height}
+            unoptimized
+            className="h-auto max-w-full"
+          />
+        )}
+        <GroupBody group={group} />
+      </div>
     </section>
   );
 }
 
 function GroupBody({ group }: { group: Group }) {
-  const practice = useTestStore((s) => Boolean(s.session?.practice));
   switch (group.type) {
     case "mcq":
       return (
@@ -53,14 +56,13 @@ function GroupBody({ group }: { group: Group }) {
       return (
         <>
           {group.questions.map((q) => (
-            <QuestionShell key={q.n} n={q.n} prompt={q.prompt}>
-              <ChoiceList
-                n={q.n}
-                options={group.type === "tf-ng" ? TF_NG : YN_NG}
-                lettered={false}
-                compact
-              />
-            </QuestionShell>
+            <Judgment
+              key={q.n}
+              n={q.n}
+              prompt={q.prompt}
+              first={group.questions[0].n}
+              options={group.type === "tf-ng" ? TF_NG : YN_NG}
+            />
           ))}
         </>
       );
@@ -68,20 +70,13 @@ function GroupBody({ group }: { group: Group }) {
     case "gap":
       return (
         <>
-          {group.limit && (
-            <p className="mb-4 text-sm font-semibold uppercase tracking-wide text-[var(--muted)]">
-              Write {group.limit} for each answer
-            </p>
-          )}
           {group.body && (
             <div className="mb-5">
               <BodyBlock body={group.body} />
             </div>
           )}
-          {/* Questions already rendered as `{{n}}` gaps inside the body only
-              need a flag control, not a second input. */}
           {group.questions.map((q) =>
-            q.prompt ? (
+            q.prompt && (!group.body || !placeholdersIn(group.body).includes(q.n)) ? (
               <QuestionShell key={q.n} n={q.n}>
                 <p className="leading-relaxed">{q.prompt}</p>
                 <div className="mt-2">
@@ -90,17 +85,6 @@ function GroupBody({ group }: { group: Group }) {
               </QuestionShell>
             ) : null,
           )}
-          {group.body && !practice && (
-            <div className="mt-4 flex flex-wrap items-center gap-1">
-              <span className="mr-1 text-sm text-[var(--muted)]">Flag:</span>
-              {group.questions.map((q) => (
-                <span key={q.n} className="flex items-center gap-0.5 text-sm">
-                  <span className="tabular-nums">{q.n}</span>
-                  <FlagButton n={q.n} />
-                </span>
-              ))}
-            </div>
-          )}
         </>
       );
 
@@ -108,73 +92,168 @@ function GroupBody({ group }: { group: Group }) {
       return <MultiSelect group={group} />;
 
     case "matching":
-      return (
-        <>
-          {group.body && (
-            <div className="mb-5">
-              <BodyBlock body={group.body} />
-            </div>
-          )}
-          <div className="mb-5 rounded border border-[var(--border-strong)] bg-[var(--bg-panel)] p-4">
-            <p className="mb-2 font-bold">{group.optionsTitle ?? "Options"}</p>
-            <ul className="space-y-1">
-              {group.options.map((o) => (
-                <li key={o.key} className="flex gap-3">
-                  <span className="min-w-[2.5rem] shrink-0 font-semibold">{o.key}</span>
-                  <span>{o.text}</span>
-                </li>
-              ))}
-            </ul>
-          </div>
-
-          {group.examples?.map((ex) => (
-            <div key={ex.prompt} className="flex items-baseline gap-3 py-2 text-[var(--muted)]">
-              <span className="min-w-[1.75rem] text-right text-sm font-semibold">Example</span>
-              <span className="flex-1">{ex.prompt}</span>
-              <span className="font-semibold">{ex.key}</span>
-            </div>
-          ))}
-
-          {group.questions.map((q) => (
-            <QuestionShell key={q.n} n={q.n}>
-              <div className="flex flex-wrap items-center gap-3">
-                <span className="flex-1 leading-relaxed">{q.prompt}</span>
-                <MatchingSelect n={q.n} options={group.options} />
-              </div>
-            </QuestionShell>
-          ))}
-        </>
-      );
+      return <Matching key={group.questions[0].n} group={group} />;
   }
 }
 
-function MatchingSelect({
-  n,
-  options,
-}: {
-  n: number;
-  options: { key: string; text: string }[];
-}) {
-  const value = useTestStore((s) => {
-    const v = s.session?.responses[n];
-    return typeof v === "string" ? v : "";
-  });
+type MatchingGroup = Extract<Group, { type: "matching" }>;
+
+function Matching({ group }: { group: MatchingGroup }) {
+  const responses = useTestStore((s) => s.session?.responses ?? NO_RESPONSES);
   const answer = useTestStore((s) => s.answer);
+  const [chosen, choose] = useState("");
+  const [over, setOver] = useState<number | null>(null);
+  const id = "match-" + group.questions[0].n;
+  const grid = group.layout
+    ? group.layout === "grid"
+    : group.optionsTitle === "Paragraphs" || group.optionsTitle === "Map labels";
+  const reusable =
+    group.reusable ??
+    (group.options.length < group.questions.length ||
+      /more than once|may use .* again/i.test(group.instructions ?? ""));
+  const inline = new Set(
+    group.body?.kind === "notes"
+      ? group.body.items.flatMap((item) =>
+          Array.from(item.text.matchAll(/\[(\d+)\]\s*_+|\{\{(\d+)\}\}/g), (match) =>
+            Number(match[1] ?? match[2]),
+          ),
+        )
+      : [],
+  );
+
+  function assign(n: number, key: string) {
+    if (!group.options.some((option) => option.key === key)) return;
+    if (!reusable) {
+      const previous = group.questions.find((q) => q.n !== n && responses[q.n] === key);
+      if (previous) answer(previous.n, undefined);
+    }
+    const session = useTestStore.getState().session;
+    if (session && session.activeQuestion !== n) useTestStore.getState().navigate(session.activePart, n);
+    answer(n, key);
+    choose("");
+  }
+
+  function slot(n: number) {
+    const selected = group.options.find((item) => item.key === responses[n]);
+    return (
+      <span
+        id={"q-" + n}
+        data-question={n}
+        className="match-slot"
+        data-over={over === n}
+        onDragOver={(e) => {
+          e.preventDefault();
+          setOver(n);
+        }}
+        onDragLeave={() => setOver(null)}
+        onDrop={(e) => {
+          e.preventDefault();
+          setOver(null);
+          assign(n, e.dataTransfer.getData("application/x-" + id));
+        }}
+      >
+        <button
+          type="button"
+          aria-label={"Answer for question " + n + (selected ? ", " + selected.text : "")}
+          onClick={() => {
+            if (chosen) assign(n, chosen);
+            else if (selected) answer(n, undefined);
+          }}
+        >
+          <strong>{n}</strong>
+          {selected && (
+            <>
+              {" "}
+              {selected.text} <span aria-hidden>×</span>
+            </>
+          )}
+        </button>
+      </span>
+    );
+  }
+
+  if (grid)
+    return (
+      <div className="overflow-x-auto">
+        <table className="matching-grid">
+          <thead>
+            <tr>
+              <th>{group.optionsTitle}</th>
+              {group.options.map((o) => (
+                <th key={o.key}>{o.key}</th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            {group.questions.map((q) => (
+              <tr key={q.n} id={"q-" + q.n} data-question={q.n}>
+                <th scope="row">
+                  <strong>{q.n}</strong> {q.prompt}
+                </th>
+                {group.options.map((o) => (
+                  <td key={o.key}>
+                    <label>
+                      <input
+                        type="radio"
+                        name={"q-" + q.n}
+                        aria-label={q.n + " " + o.key}
+                        checked={responses[q.n] === o.key}
+                        onChange={() => assign(q.n, o.key)}
+                      />
+                    </label>
+                  </td>
+                ))}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    );
 
   return (
-    <select
-      aria-label={`Answer for question ${n}`}
-      value={value}
-      onChange={(e) => answer(n, e.target.value || undefined)}
-      className="min-w-[8rem] rounded px-2 py-1.5"
-    >
-      <option value="">— choose —</option>
-      {options.map((o) => (
-        <option key={o.key} value={o.key}>
-          {o.key}
-        </option>
+    <>
+      <p className="mb-3 italic text-sm">
+        Drag an option to a box, or select an option and then a box. Select a filled box to clear it.
+      </p>
+      {group.examples?.map((ex) => (
+        <p key={ex.prompt}>
+          Example &nbsp; {ex.prompt} &nbsp; {ex.key}
+        </p>
       ))}
-    </select>
+      <div className="matching-layout">
+        <div>
+          {group.body && <BodyBlock body={group.body} slot={slot} />}
+          {group.questions
+            .filter((q) => !inline.has(q.n))
+            .map((q) => (
+              <div className="matching-row" key={q.n}>
+                <span>{q.prompt}</span> {slot(q.n)}
+              </div>
+            ))}
+        </div>
+        <div className="option-bank">
+          <h3>{group.optionsTitle ?? "Options"}</h3>
+          {group.options.map((o) => (
+            <button
+              className="bank-choice"
+              key={o.key}
+              type="button"
+              draggable
+              aria-pressed={chosen === o.key}
+              data-used={!reusable && group.questions.some((q) => responses[q.n] === o.key)}
+              onClick={() => choose(chosen === o.key ? "" : o.key)}
+              onDragStart={(e) => {
+                e.dataTransfer.effectAllowed = "move";
+                e.dataTransfer.setData("application/x-" + id, o.key);
+              }}
+            >
+              {o.key !== o.text && <strong>{o.key} </strong>}
+              {o.text}
+            </button>
+          ))}
+        </div>
+      </div>
+    </>
   );
 }
 
@@ -193,9 +272,7 @@ function MultiSelect({ group }: { group: Extract<Group, { type: "mcq-multi" }> }
   const answer = useTestStore((s) => s.answer);
 
   function toggle(letter: string) {
-    const next = selected.includes(letter)
-      ? selected.filter((l) => l !== letter)
-      : [...selected, letter];
+    const next = selected.includes(letter) ? selected.filter((l) => l !== letter) : [...selected, letter];
     // Ignore a click that would exceed the limit rather than silently
     // dropping an earlier choice.
     if (next.length > group.pick) return;
@@ -205,14 +282,17 @@ function MultiSelect({ group }: { group: Extract<Group, { type: "mcq-multi" }> }
   const remaining = group.pick - selected.length;
 
   return (
-    <div className="py-2">
+    <div className="py-2" data-question={from}>
+      {numbers.map((n) => (
+        <span key={n} id={"q-" + n} className="block" />
+      ))}
       <div className="flex items-start gap-2.5">
         <span className="mt-0.5 shrink-0 font-bold tabular-nums">
           {from}–{to}
         </span>
         <div className="min-w-0 flex-1">
           <p className="leading-relaxed">{group.prompt}</p>
-          <p className="mt-1 text-sm text-[var(--muted)]">
+          <p data-transient className="mt-1 text-sm text-[var(--muted)]">
             {remaining > 0
               ? `Choose ${remaining} more.`
               : `${group.pick} of ${group.pick} chosen — deselect one to change your answer.`}
@@ -224,27 +304,20 @@ function MultiSelect({ group }: { group: Extract<Group, { type: "mcq-multi" }> }
               return (
                 <label
                   key={letter}
+                  onClick={(e) => {
+                    if (!window.getSelection()?.isCollapsed) e.preventDefault();
+                  }}
                   className={`flex cursor-pointer items-start gap-2.5 rounded px-2.5 py-1.5 ${
                     checked ? "bg-[var(--bg-panel)]" : ""
                   }`}
                 >
-                  <input
-                    type="checkbox"
-                    checked={checked}
-                    onChange={() => toggle(letter)}
-                    className="mt-1"
-                  />
+                  <input type="checkbox" checked={checked} onChange={() => toggle(letter)} className="mt-1" />
                   <span className="font-semibold">{letter}</span>
                   <span>{option}</span>
                 </label>
               );
             })}
           </div>
-        </div>
-        <div className="flex shrink-0 flex-col">
-          {numbers.map((n) => (
-            <FlagButton key={n} n={n} />
-          ))}
         </div>
       </div>
     </div>

@@ -8,9 +8,10 @@ import { useEffect, useState } from "react";
  * Fires `onExpire` exactly once.
  */
 export function useCountdown(endsAt: number | null, onExpire?: () => void): number {
-  const [remaining, setRemaining] = useState(() =>
-    endsAt === null ? 0 : Math.max(0, Math.ceil((endsAt - Date.now()) / 1000)),
-  );
+  const [clock, setClock] = useState(() => ({
+    deadline: endsAt,
+    seconds: endsAt === null ? 0 : Math.max(0, Math.ceil((endsAt - Date.now()) / 1000)),
+  }));
 
   useEffect(() => {
     if (endsAt === null) return;
@@ -18,7 +19,7 @@ export function useCountdown(endsAt: number | null, onExpire?: () => void): numb
     let fired = false;
     const tick = () => {
       const left = Math.max(0, Math.ceil((endsAt - Date.now()) / 1000));
-      setRemaining(left);
+      setClock((prior) => prior.seconds === left && prior.deadline === endsAt ? prior : { deadline: endsAt, seconds: left });
       if (left === 0 && !fired) {
         fired = true;
         onExpire?.();
@@ -40,7 +41,8 @@ export function useCountdown(endsAt: number | null, onExpire?: () => void): numb
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [endsAt]);
 
-  return remaining;
+  // A new deadline during a test is the two-minute listening check.
+  return endsAt === null ? 0 : clock.deadline === endsAt ? clock.seconds : 120;
 }
 
 export function formatClock(totalSeconds: number): string {
@@ -48,7 +50,7 @@ export function formatClock(totalSeconds: number): string {
   const h = Math.floor(s / 3600);
   const m = Math.floor((s % 3600) / 60);
   const sec = s % 60;
-  const mm = String(h > 0 ? m : m).padStart(2, "0");
+  const mm = String(m).padStart(2, "0");
   const ss = String(sec).padStart(2, "0");
   return h > 0 ? `${h}:${mm}:${ss}` : `${mm}:${ss}`;
 }
