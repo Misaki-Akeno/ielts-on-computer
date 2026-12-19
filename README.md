@@ -6,7 +6,7 @@
 
 Bring your own question papers as JSON. Sit them under exam conditions. Review your answers and estimated band.
 
-[Getting started](#getting-started) · [File format](docs/FORMAT.md) · [What it reproduces](#what-it-reproduces) · [Architecture](#architecture)
+[Getting started](#getting-started) · [File format](docs/FORMAT.md) · [Local agent (MCP)](docs/MCP.md) · [What it reproduces](#what-it-reproduces) · [Architecture](#architecture)
 
 ![Next.js](https://img.shields.io/badge/Next.js-16-000?logo=nextdotjs&logoColor=white)
 ![React](https://img.shields.io/badge/React-19-087ea4?logo=react&logoColor=white)
@@ -195,6 +195,9 @@ answers, word limits, partial credit, annotations and session recovery.
 Contrast, text size and split ratio are kept in local storage. The latest paper, key, answers,
 notes, playback checkpoint and submission status are kept in the current tab's session storage.
 Refreshing the results page reconstructs the score. Starting a new test replaces the previous session.
+
+Use **Copy for agent** on the results page to share a paper ID and your responses with the
+[local IELTS MCP server](docs/MCP.md). It can also retrieve questions and passages independently of the website.
 
 ---
 

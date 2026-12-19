@@ -12,7 +12,7 @@ const CourseSchema = z.object({
   title: z.string().min(1),
   tests: z.array(LibraryTestSchema),
 });
-const CatalogSchema = z.object({
+export const CatalogSchema = z.object({
   version: z.literal(1),
   courses: z.array(CourseSchema),
 });

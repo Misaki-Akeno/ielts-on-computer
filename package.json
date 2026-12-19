@@ -10,10 +10,15 @@
     "build": "next build",
     "start": "next start",
     "test": "tsx --test tests/*.test.ts",
+    "mcp": "node mcp/start.mjs",
     "lint": "eslint",
-    "library:add": "node scripts/add-course.mjs"
+    "library:add": "node scripts/add-course.mjs",
+    "r2:sync": "node scripts/sync-r2.mjs"
   },
   "dependencies": {
+    "@aws-sdk/client-s3": "^3.1194.0",
+    "@aws-sdk/s3-request-presigner": "^3.1194.0",
+    "@modelcontextprotocol/sdk": "^1.32.2",
     "next": "16.4.6",
     "react": "19.2.8",
     "react-dom": "19.2.8",

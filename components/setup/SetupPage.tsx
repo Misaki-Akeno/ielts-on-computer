@@ -132,6 +132,7 @@ export function SetupPage({ type }: { type: TestType }) {
 
   function onStart(volume = 0.8) {
     if (!test || !key || !audioReady || !course || !entry) return;
+    const paperId = course.id + "/" + entry.id;
     if (mode === "question") {
       const practice = selectPracticeQuestion(test, selectedNumbers[0]);
       if (!practice) return;
@@ -141,10 +142,10 @@ export function SetupPage({ type }: { type: TestType }) {
         course: course.id,
         test: entry.id,
       });
-      start(practice, practiceAnswerKey(key, practice), { returnTo: "/setup/" + type + "?" + params });
+      start(practice, practiceAnswerKey(key, practice), { returnTo: "/setup/" + type + "?" + params }, undefined, volume, paperId);
     } else {
       void enter();
-      start(test, key, undefined, audio.durations, volume);
+      start(test, key, undefined, audio.durations, volume, paperId);
     }
     setStarting(true);
     router.replace("/test");

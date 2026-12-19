@@ -45,4 +45,5 @@ next-env.d.ts
 /local-data/
 /public/local-library/
 /public/cambridge-20/
+/public/cambridge-*/
 /scripts/import_cambridge20.py

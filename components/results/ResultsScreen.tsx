@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import { useEffect, useMemo, useState } from "react";
 import { formatBand, isStandardLength } from "@/lib/bandTables";
 import { NO_AUDIO, useTestStore } from "@/lib/store";
+import { ReviewCopy } from "./ReviewCopy";
 import type { QuestionResult } from "@/lib/scoring";
 
 type Filter = "all" | "wrong";
@@ -44,11 +45,12 @@ export function ResultsScreen() {
             <p className="mt-1 text-sm text-[var(--muted)]">
               {endedBy === "time"
                 ? "Time expired and the test was submitted automatically."
-                : "Submitted early from the options menu."}
+                : "Submitted early."}
             </p>
           )}
         </div>
-        <div className="no-print flex gap-3">
+        <div className="no-print flex flex-wrap gap-3">
+          <ReviewCopy />
           <button
             type="button"
             onClick={() => window.print()}

@@ -13,6 +13,7 @@ export type TextSize = "regular" | "large" | "xlarge";
 export type Phase = "idle" | "running" | "finished";
 
 export type Session = {
+  paperId?: string;
   test: Test;
   key: AnswerKey;
   /** Reading and final review use a deadline. Listening follows the recording. */
@@ -56,6 +57,7 @@ type State = {
     practice?: Session["practice"],
     durations?: number[],
     volume?: number,
+    paperId?: string,
   ) => void;
   answer: (n: number, value: string | string[] | undefined) => void;
   toggleFlag: (n: number) => void;
@@ -161,8 +163,9 @@ export const useTestStore = create<State>((set, get) => ({
   textSize: "regular",
   splitRatio: 0.5,
 
-  start: (test, key, practice, durations = [], volume = 0.8) => {
+  start: (test, key, practice, durations = [], volume = 0.8, paperId) => {
     const session: Session = {
+      paperId,
       test,
       key,
       endsAt: practice || test.type === "listening" ? null : Date.now() + test.durationSeconds * 1000,
