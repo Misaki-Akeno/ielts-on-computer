@@ -1,4 +1,5 @@
 import { toBand } from "./bandTables";
+import { classifyGroup, type QuestionCategory } from "./analytics";
 import { groupQuestionNumbers, type AnswerKey, type Group, type Test } from "./schema";
 
 export type ResponseMap = Record<number, string | string[] | undefined>;
@@ -7,6 +8,7 @@ export type QuestionResult = {
   n: number;
   part: number;
   groupType: Group["type"];
+  questionType?: QuestionCategory;
   /** What the candidate entered, display-ready. */
   given: string;
   /** All accepted answers, display-ready. */
@@ -136,6 +138,7 @@ export function score(test: Test, key: AnswerKey, responses: ResponseMap): Score
   for (const part of test.parts) {
     for (const group of part.groups) {
       const numbers = groupQuestionNumbers(group);
+      const questionType = classifyGroup(group);
 
       if (group.type === "mcq-multi") {
         // The whole group is one selection graded across its question numbers.
@@ -150,6 +153,7 @@ export function score(test: Test, key: AnswerKey, responses: ResponseMap): Score
             n,
             part: part.part,
             groupType: group.type,
+            questionType,
             ...rows[i],
             expected: displayExpected(key.answers[n]),
             lenient: false,
@@ -177,6 +181,7 @@ export function score(test: Test, key: AnswerKey, responses: ResponseMap): Score
           n,
           part: part.part,
           groupType: group.type,
+          questionType,
           given,
           expected: displayExpected(key.answers[String(n)]),
           correct,

@@ -10,11 +10,13 @@ export function findQuestion(test: Test, n: number) {
 }
 
 /** Keep the shared prompt, including the text around any other blanks. */
-function focusBody(body: Body, n: number): Body {
+function focusBody(body: Body, keep: Set<number>): Body {
   const focus = (text: string) =>
-    text.replace(/\{\{(\d+)\}\}/g, (placeholder, number: string) =>
-      Number(number) === n ? placeholder : "___",
-    ).replace(/\[(\d+)\]\s*_+/g, (all, number) => Number(number) === n ? all : "___");
+    text
+      .replace(/\{\{(\d+)\}\}/g, (placeholder, number: string) =>
+        keep.has(Number(number)) ? placeholder : "___",
+      )
+      .replace(/\[(\d+)\]\s*_+/g, (all, number) => (keep.has(Number(number)) ? all : "___"));
   switch (body.kind) {
     case "text":
       return { ...body, lines: body.lines.map(focus) };
@@ -31,16 +33,68 @@ export function selectPracticeQuestion(test: Test, n: number): Test | undefined 
   const found = findQuestion(test, n);
   if (!found) return undefined;
   const { part, group } = found;
+  const keep = new Set([n]);
   // Multiple-selection questions are answered and scored together.
-  const selectedGroup: Group = group.type === "mcq-multi" ? group : {
-    ...group,
-    questions: group.questions.filter((question) => question.n === n),
-    ...(group.body ? { body: focusBody(group.body, n) } : {}),
-  } as typeof group;
+  const selectedGroup: Group =
+    group.type === "mcq-multi"
+      ? group
+      : ({
+          ...group,
+          questions: group.questions.filter((question) => question.n === n),
+          ...(group.body ? { body: focusBody(group.body, keep) } : {}),
+        } as typeof group);
   return {
     ...test,
     parts: [{ ...part, groups: [selectedGroup] }],
     audio: tracksForPart(test, part.part),
+  };
+}
+
+/**
+ * Builds an untimed subset test containing only the requested question numbers
+ * (e.g. all wrong questions from a completed mock exam), preserving original
+ * passages, groups, and part recordings.
+ */
+export function selectSubsetTest(test: Test, targetNumbers: number[]): Test | undefined {
+  const targetSet = new Set(targetNumbers);
+  if (targetSet.size === 0) return undefined;
+
+  const parts = test.parts
+    .map((part) => {
+      const groups: Group[] = [];
+      for (const group of part.groups) {
+        const numbers = groupQuestionNumbers(group);
+        if (!numbers.some((n) => targetSet.has(n))) continue;
+        if (group.type === "mcq-multi") {
+          groups.push(group);
+        } else {
+          const keptQuestions = group.questions.filter((q) => targetSet.has(q.n));
+          if (keptQuestions.length === 0) continue;
+          const keep = new Set(keptQuestions.map((q) => q.n));
+          groups.push({
+            ...group,
+            questions: keptQuestions,
+            ...(group.body ? { body: focusBody(group.body, keep) } : {}),
+          } as Group);
+        }
+      }
+      if (groups.length === 0) return null;
+      return { ...part, groups };
+    })
+    .filter((p): p is Test["parts"][number] => p !== null);
+
+  if (parts.length === 0) return undefined;
+
+  const keptParts = new Set(parts.map((p) => p.part));
+  const audio =
+    test.audio?.length === 1
+      ? test.audio
+      : test.audio?.filter((track) => keptParts.has(track.part));
+
+  return {
+    ...test,
+    parts,
+    audio,
   };
 }
 
@@ -49,7 +103,7 @@ export function tracksForPart(test: Test, part: number) {
 }
 
 export function practiceAnswerKey(key: AnswerKey, practice: Test): AnswerKey {
-  const numbers = new Set(practice.parts[0].groups.flatMap(groupQuestionNumbers));
+  const numbers = new Set(practice.parts.flatMap((part) => part.groups.flatMap(groupQuestionNumbers)));
   return {
     ...key,
     answers: Object.fromEntries(Object.entries(key.answers).filter(([n]) => numbers.has(Number(n)))),

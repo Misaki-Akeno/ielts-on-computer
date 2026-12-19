@@ -8,6 +8,8 @@ import { useCountdown, formatClock } from "@/lib/useTimer";
 import { candidate, clockLabel, instructions, partInstructions, listeningTime, timeAlert } from "@/lib/exam";
 import { useFullscreen } from "@/lib/useFullscreen";
 import { answeredSet, navEntries } from "@/lib/progress";
+import { exportLearningData, triggerBackupDownload } from "@/lib/persistence";
+import { getCachedAudioSrc } from "@/lib/audioCache";
 import { GroupView } from "@/components/questions/GroupView";
 import { AudioRunner, VolumeControl } from "./AudioRunner";
 import { Modal } from "./Modal";
@@ -20,13 +22,18 @@ import { AnnotationPane } from "./AnnotationPane";
 
 export function TestScreen() {
   const router = useRouter();
-  const { hydrated, session, phase } = useTestStore();
+  const { hydrated, session, phase, resumeSavedSession } = useTestStore();
+
   useEffect(() => {
     if (!hydrated) return;
     if (phase === "finished") router.replace("/results");
     if (phase === "idle") router.replace("/");
-  }, [hydrated, phase, router]);
-  if (!session || phase !== "running") return null;
+    if (phase === "running" && session?.paused) {
+      resumeSavedSession();
+    }
+  }, [hydrated, phase, router, session, resumeSavedSession]);
+
+  if (!session || phase !== "running" || session.paused) return null;
   return <Exam session={session} />;
 }
 
@@ -35,11 +42,18 @@ function Exam({ session }: { session: Session }) {
   const navigate = useTestStore((s) => s.navigate);
   const submit = useTestStore((s) => s.submit);
   const setVolume = useTestStore((s) => s.setVolume);
+  const recordPartTime = useTestStore((s) => s.recordPartTime);
+  const syncRemainingTime = useTestStore((s) => s.syncRemainingTime);
+  const storageError = useTestStore((s) => s.storageError);
+  const retrySaveSession = useTestStore((s) => s.retrySaveSession);
+  const dismissStorageError = useTestStore((s) => s.dismissStorageError);
   const { isFullscreen, supported, enter } = useFullscreen();
   const [dialog, setDialog] = useState<"help" | "finish" | "hide" | null>(null);
   const [note, setNote] = useState<string | null>(null);
-  const part = test.parts.find((p) => p.part === activePart)!;
+  const part = test.parts.find((p) => p.part === activePart) ?? test.parts[0];
   const reading = test.type === "reading";
+  const isRedo = practice?.mode === "redo";
+  const isMultiQuestionPractice = Boolean(practice && (isRedo || test.parts.length > 1));
   const playing = !practice && !reading && audioPart > 0;
   const entries = useMemo(() => navEntries(test), [test]);
   const unanswered = entries.length - answeredSet(test, responses).size;
@@ -51,6 +65,50 @@ function Exam({ session }: { session: Session }) {
         session.position,
       )
     : time;
+
+  // Track time spent per part/passage and periodically checkpoint remaining time to IndexedDB.
+  useEffect(() => {
+    let lastTick = Date.now();
+    let sincePersist = 0;
+
+    const tick = () => {
+      const now = Date.now();
+      const delta = now - lastTick;
+      lastTick = now;
+      if (document.visibilityState === "visible" && delta > 0 && delta < 10_000) {
+        recordPartTime(activePart, delta);
+        sincePersist += delta;
+        if (sincePersist >= 5000) {
+          sincePersist = 0;
+          syncRemainingTime(false);
+        }
+      }
+    };
+
+    const interval = window.setInterval(tick, 1000);
+    const flush = () => {
+      tick();
+      syncRemainingTime(true);
+    };
+    const onVisibility = () => {
+      if (document.visibilityState === "hidden") {
+        flush();
+      } else {
+        lastTick = Date.now();
+      }
+    };
+
+    window.addEventListener("pagehide", flush);
+    window.addEventListener("beforeunload", flush);
+    document.addEventListener("visibilitychange", onVisibility);
+
+    return () => {
+      window.clearInterval(interval);
+      window.removeEventListener("pagehide", flush);
+      window.removeEventListener("beforeunload", flush);
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
+  }, [activePart, recordPartTime, syncRemainingTime]);
 
   const clock = clockLabel(remaining);
   const partText = partInstructions(test, part);
@@ -85,6 +143,13 @@ function Exam({ session }: { session: Session }) {
   );
   const currentNote = session.notes.find((item) => item.part === activePart && item.id === note);
 
+  const practiceTracks =
+    practice && !reading
+      ? (test.audio?.length === 1
+          ? test.audio
+          : test.audio?.filter((track) => track.part === activePart)) ?? []
+      : [];
+
   return (
     <main className="exam">
       {/* Keep the native highlight selectors outside the CSS minifier. */}
@@ -93,7 +158,9 @@ function Exam({ session }: { session: Session }) {
       <header className="exam-header">
         <div className="exam-identity">
           {practice ? (
-            <Link href={practice.returnTo}>‹ Choose another question</Link>
+            <Link href={practice.returnTo}>
+              {isRedo ? "‹ 返回成绩复盘" : "‹ Choose another question"}
+            </Link>
           ) : (
             <span title={test.title}>
               <svg width="17" height="19" viewBox="0 0 18 20" aria-hidden>
@@ -105,8 +172,14 @@ function Exam({ session }: { session: Session }) {
           )}
         </div>
         {practice ? (
-          <button className="exam-action" disabled={unanswered > 0} onClick={() => submit("manual")}>
-            Check {entries.length > 1 ? "answers" : "answer"}
+          <button
+            className="exam-action"
+            disabled={!isRedo && unanswered > 0}
+            onClick={() => (isRedo && unanswered > 0 ? setDialog("finish") : submit("manual"))}
+          >
+            {isRedo
+              ? `提交错题重做 (${entries.length - unanswered}/${entries.length})`
+              : `Check ${entries.length > 1 ? "answers" : "answer"}`}
           </button>
         ) : (
           <div
@@ -162,9 +235,40 @@ function Exam({ session }: { session: Session }) {
         </div>
       </header>
 
-      {!practice && (
+      {storageError && (
+        <div className="audio-problem" role="alert">
+          <span>{storageError}</span>
+          <button
+            type="button"
+            className="exam-tool"
+            onClick={() => void retrySaveSession()}
+          >
+            重试保存
+          </button>
+          <button
+            type="button"
+            className="exam-action"
+            onClick={async () => {
+              const backup = await exportLearningData(session);
+              triggerBackupDownload(backup);
+            }}
+          >
+            导出进度
+          </button>
+          <button
+            type="button"
+            className="exam-tool"
+            onClick={dismissStorageError}
+          >
+            忽略
+          </button>
+        </div>
+      )}
+
+      {(!practice || isMultiQuestionPractice) && (
         <div className="part-banner">
           <h1>
+            {isRedo ? `错题重做 · ` : ""}
             {part.heading && !/^Reading Passage \d+$/i.test(part.heading)
               ? part.heading
               : "Part " + activePart}
@@ -182,10 +286,15 @@ function Exam({ session }: { session: Session }) {
         </div>
       )}
 
-      {practice && !reading && (
+      {practice && !reading && practiceTracks.length > 0 && (
         <section className="practice-audio">
-          {test.audio?.map((track) => (
-            <audio key={track.url} controls preload="metadata" src={track.url} />
+          {practiceTracks.map((track) => (
+            <audio
+              key={track.url}
+              controls
+              preload="metadata"
+              src={getCachedAudioSrc(track.url)}
+            />
           ))}
         </section>
       )}
@@ -200,7 +309,7 @@ function Exam({ session }: { session: Session }) {
               </AnnotationPane>
             }
             right={questions}
-            stackOnMobile={!!practice}
+            stackOnMobile={!!practice && !isRedo}
           />
         ) : (
           <div className="listening-pane">{questions}</div>
@@ -208,7 +317,7 @@ function Exam({ session }: { session: Session }) {
         <NotesPanel openId={currentNote?.id ?? null} onClose={() => setNote(null)} onSelect={setNote} />
       </div>
 
-      {!practice && <NavBar test={test} onGoTo={goTo} />}
+      {(!practice || isMultiQuestionPractice) && <NavBar test={test} onGoTo={goTo} />}
       {dialog === "help" && (
         <Modal
           title="Help"
@@ -249,7 +358,7 @@ function Exam({ session }: { session: Session }) {
       )}
       {dialog === "finish" && (
         <Modal
-          title="End practice test?"
+          title={isRedo ? "提交错题重做？" : "End practice test?"}
           onClose={() => setDialog(null)}
           footer={
             <>

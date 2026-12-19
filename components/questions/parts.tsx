@@ -126,6 +126,7 @@ export function Instructions({ group, numbers }: { group: Group; numbers: number
 /** A short-answer input. Shared by standalone gaps and `{{n}}` placeholders. */
 export function GapInput({ n, inline }: { n: number; inline?: boolean }) {
   const active = useTestStore((s) => s.session?.activeQuestion === n);
+  const finished = useTestStore((s) => s.phase === "finished");
   const value = useTestStore((s) => {
     const v = s.session?.responses[n];
     return typeof v === "string" ? v : "";
@@ -141,7 +142,8 @@ export function GapInput({ n, inline }: { n: number; inline?: boolean }) {
       <input
         type="text"
         placeholder={inline ? String(n) : undefined}
-        autoFocus={active && inline}
+        autoFocus={!finished && active && inline}
+        readOnly={finished}
         data-active={active}
         aria-label={`Answer for question ${n}`}
         value={value}

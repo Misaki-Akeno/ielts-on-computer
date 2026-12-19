@@ -4,12 +4,13 @@ import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
+import { POST as mcpPost } from "../app/api/mcp/route";
 import { reviewPayload } from "../lib/review";
 import { groupQuestionNumbers, testQuestionNumbers } from "../lib/schema";
 import { loadPaper, papers } from "../mcp/library";
 import { questionIndex, review } from "../mcp/analysis";
 
-test("MCP negotiates over stdio from another workspace, hides keys and handles invalid requests", async (t) => {
+test("MCP negotiates over stdio from another workspace, exposes 10 read-only tools and handles invalid requests", async (t) => {
   const client = new Client({ name: "ielts-test", version: "1.0.0" });
   const transport = new StdioClientTransport({
     command: process.execPath,
@@ -19,8 +20,23 @@ test("MCP negotiates over stdio from another workspace, hides keys and handles i
   t.after(async () => client.close());
   await client.connect(transport);
   const { tools } = await client.listTools();
-  assert.equal(tools.length, 5);
+  assert.equal(tools.length, 10);
   assert.ok(tools.every((tool) => tool.annotations?.readOnlyHint && !tool.annotations.openWorldHint));
+  const toolNames = new Set(tools.map((t) => t.name));
+  for (const expected of [
+    "list_papers",
+    "find_questions",
+    "get_question",
+    "get_passage",
+    "review_answers",
+    "list_attempts",
+    "get_attempt",
+    "get_mistakes",
+    "get_statistics",
+    "get_practice_set",
+  ]) {
+    assert.ok(toolNames.has(expected), `missing tool ${expected}`);
+  }
   async function call(name: string, args: Record<string, unknown>) {
     const response = await client.callTool({ name, arguments: args });
     assert.ok(!response.isError, JSON.stringify(response.content).slice(0, 200));
@@ -68,6 +84,69 @@ test("MCP negotiates over stdio from another workspace, hides keys and handles i
         assert.equal(content[1].type, "image");
       }
     }
+  }
+
+  // Without DATABASE_URL in offline test mode, DB-backed tools return a clean error while get_practice_set still works.
+  const noDb = await client.callTool({ name: "list_attempts", arguments: {} });
+  assert.ok(noDb.isError);
+  const practiceSet = await call("get_practice_set", { type: "reading", count: 3 });
+  assert.ok(practiceSet.count > 0 && practiceSet.count <= 3);
+  assert.ok(practiceSet.targetCategory);
+});
+
+test("remote Streamable HTTP /api/mcp enforces Bearer auth and serves tools/list", async () => {
+  const prevToken = process.env.MCP_AUTH_TOKEN;
+  try {
+    delete process.env.MCP_AUTH_TOKEN;
+    const disabled = await mcpPost(
+      new Request("https://example.test/api/mcp", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Accept: "application/json, text/event-stream" },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
+      }),
+    );
+    assert.equal(disabled.status, 503);
+
+    process.env.MCP_AUTH_TOKEN = "test-secret-token-123";
+    const unauth = await mcpPost(
+      new Request("https://example.test/api/mcp", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Accept: "application/json, text/event-stream" },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
+      }),
+    );
+    assert.equal(unauth.status, 401);
+
+    const wrongToken = await mcpPost(
+      new Request("https://example.test/api/mcp", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Accept: "application/json, text/event-stream",
+          Authorization: "Bearer wrong-token",
+        },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
+      }),
+    );
+    assert.equal(wrongToken.status, 401);
+
+    const ok = await mcpPost(
+      new Request("https://example.test/api/mcp", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Accept: "application/json, text/event-stream",
+          Authorization: "Bearer test-secret-token-123",
+        },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/list", params: {} }),
+      }),
+    );
+    assert.equal(ok.status, 200);
+    const payload = (await ok.json()) as { result?: { tools?: { name: string }[] } };
+    assert.equal(payload.result?.tools?.length, 10);
+  } finally {
+    if (prevToken === undefined) delete process.env.MCP_AUTH_TOKEN;
+    else process.env.MCP_AUTH_TOKEN = prevToken;
   }
 });
 

@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import { getCachedAudioSrc } from "@/lib/audioCache";
 import type { Test } from "@/lib/schema";
 import { useTestStore } from "@/lib/store";
 
@@ -69,11 +70,12 @@ export function AudioRunner({ test }: { test: Test }) {
       });
     };
     window.addEventListener("pagehide", save);
-    el.src = track.url;
+    el.src = getCachedAudioSrc(track.url);
     el.load();
     waiting();
     const next = tracks?.[index + 1];
-    const warm = next ? new Audio(next.url) : null;
+    const nextSrc = next ? getCachedAudioSrc(next.url) : null;
+    const warm = nextSrc && nextSrc === next?.url ? new Audio(nextSrc) : null;
     if (warm) warm.preload = "auto";
     return () => {
       save();
