@@ -87,7 +87,7 @@ export function withinLimit(value: string, limit?: string): boolean {
   if (!match && !numberAllowed) return true;
   const max = match ? Number(match[1]) || ["", "ONE", "TWO", "THREE", "FOUR", "FIVE"].indexOf(match[1]) : 0;
   const tokens = normalise(value).split(" ").filter(Boolean);
-  const numbers = tokens.filter((t) => /^[£$€+-]?\d+(?:[.,:/-]\d+)*%?$/.test(t)).length;
+  const numbers = tokens.filter((t) => /^[£$€+-]?\d+(?:[.,:/-]\d+)*(?:st|nd|rd|th|%)?$/.test(t)).length;
   if (!numberAllowed) return tokens.length <= max;
   if (numbers > 1) return false;
   if (numbers && /\bOR\b/.test(rule) && !/AND\s*\/\s*OR/.test(rule)) return tokens.length === 1;
@@ -175,7 +175,11 @@ export function score(test: Test, key: AnswerKey, responses: ResponseMap): Score
           /^(?:(?:zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|\w+teen|\w+ty|hundred|thousand|and)[ -]?)+$/i.test(
             normalise(given),
           );
-        const correct = hit && (withinLimit(given, limit) || numberSpelling);
+        const formattedCode =
+          /NUMBER/i.test(limit ?? "") &&
+          (/^(?:\d[\d\s-]{5,}\d)$/.test(normalise(given)) ||
+            /^[a-z]{1,2}\d[a-z\d]?\s+\d[a-z]{2}$/.test(normalise(given)));
+        const correct = hit && (withinLimit(given, limit) || numberSpelling || formattedCode);
 
         questions.push({
           n,

@@ -133,6 +133,7 @@ async function main() {
   let uploaded = 0;
   let skipped = 0;
   let totalBytes = 0;
+  const toUpload = [];
 
   for (const file of localFiles) {
     const buffer = await readFile(file.fullPath);
@@ -152,18 +153,30 @@ async function main() {
       continue;
     }
 
-    process.stdout.write(`Uploading ${file.key} (${sizeMB} MB)... `);
-    await client.send(
-      new PutObjectCommand({
-        Bucket: bucket,
-        Key: file.key,
-        Body: buffer,
-        ContentType: file.contentType,
-      }),
-    );
-    console.log("ok");
-    uploaded++;
-    totalBytes += buffer.length;
+    toUpload.push({ file, buffer, sizeMB });
+  }
+
+  if (!dryRun && toUpload.length > 0) {
+    const CONCURRENCY = 6;
+    let cursor = 0;
+    const worker = async () => {
+      while (cursor < toUpload.length) {
+        const idx = cursor++;
+        const { file, buffer, sizeMB } = toUpload[idx];
+        await client.send(
+          new PutObjectCommand({
+            Bucket: bucket,
+            Key: file.key,
+            Body: buffer,
+            ContentType: file.contentType,
+          }),
+        );
+        uploaded++;
+        totalBytes += buffer.length;
+        console.log(`[${uploaded}/${toUpload.length}] Uploaded ${file.key} (${sizeMB} MB)`);
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(CONCURRENCY, toUpload.length) }, worker));
   }
 
   const totalMB = (totalBytes / (1024 * 1024)).toFixed(2);

@@ -84,12 +84,16 @@ function checkPaper(stem: string) {
 
 test("bundled reading paper and individual questions", () => checkPaper("public/samples/demo-reading"));
 test("listening template", () => checkPaper("public/samples/demo-listening"));
-const dir = "public/local-library/cambridge-20";
-if (existsSync(dir)) {
-  for (const file of readdirSync(dir).filter((s) => s.endsWith(".questions.json"))) {
-    test("local paper, anchors, keys and individual questions: " + file, () =>
-      checkPaper(dir + "/" + file.replace(".questions.json", "")),
-    );
+const libraryRoot = "public/local-library";
+if (existsSync(libraryRoot)) {
+  for (const entry of readdirSync(libraryRoot, { withFileTypes: true })) {
+    if (!entry.isDirectory()) continue;
+    const dir = libraryRoot + "/" + entry.name;
+    for (const file of readdirSync(dir).filter((s) => s.endsWith(".questions.json"))) {
+      test("local paper, anchors, keys and individual questions: " + entry.name + "/" + file, () =>
+        checkPaper(dir + "/" + file.replace(".questions.json", "")),
+      );
+    }
   }
 }
 

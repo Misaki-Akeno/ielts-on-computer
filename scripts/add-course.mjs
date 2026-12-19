@@ -57,6 +57,14 @@ async function main() {
   const previous = catalog.courses.findIndex((entry) => entry.id === id);
   if (previous < 0) catalog.courses.push(course);
   else catalog.courses[previous] = course;
+  catalog.courses.sort((a, b) => {
+    const am = /^cambridge-(\d+)$/.exec(a.id);
+    const bm = /^cambridge-(\d+)$/.exec(b.id);
+    if (am && bm) return Number(bm[1]) - Number(am[1]);
+    if (am) return -1;
+    if (bm) return 1;
+    return a.title.localeCompare(b.title, "en", { numeric: true });
+  });
   await writeCompleteFile(catalogPath, JSON.stringify(catalog, null, 2) + "\n");
   console.log("Added " + course.title + " (" + pairs.length + " tests).");
 }
