@@ -89,16 +89,35 @@ export const MistakePayloadSchema = z.object({
   status: z.enum(["new", "reviewing", "mastered"]),
   note: z.string().max(10_000),
   attemptId: z.string().max(200).optional(),
+  recordedAttemptIds: z.array(z.string().max(200)).max(500).optional(),
   addedAt: z.number(),
   lastWrongAt: z.number(),
   lastReviewedAt: z.number().optional(),
 });
 
 export const UpsertAttemptsBodySchema = z.object({
-  attempts: z.array(AttemptPayloadSchema).min(1).max(500),
+  attempts: z.array(AttemptPayloadSchema).min(1).max(20_000),
+});
+
+export const SubmitExamBodySchema = z.object({
+  attempt: AttemptPayloadSchema,
 });
 
 export const UpsertMistakesBodySchema = z.object({
-  mistakes: z.array(MistakePayloadSchema).min(1).max(1000),
+  mistakes: z.array(MistakePayloadSchema).min(1).max(50_000),
   mode: z.enum(["merge", "exact"]).default("merge"),
+});
+
+export const SaveActiveSessionBodySchema = z.object({
+  session: z.record(z.string(), z.unknown()),
+  attemptId: z.string().min(1).max(200),
+  version: z.number().int().min(0),
+  forceReplace: z.boolean().default(false),
+});
+
+export const ImportBackupBodySchema = z.object({
+  mode: z.enum(["merge", "replace"]).default("merge"),
+  activeSession: z.record(z.string(), z.unknown()).nullable().optional(),
+  history: z.array(AttemptPayloadSchema).max(20_000).default([]),
+  mistakes: z.array(MistakePayloadSchema).max(50_000).default([]),
 });

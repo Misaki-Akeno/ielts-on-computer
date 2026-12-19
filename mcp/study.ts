@@ -3,6 +3,7 @@ import {
   computeCategoryComparison,
   computePartTimeStats,
   computeScoreTrend,
+  computeStudyQualityMetrics,
   QUESTION_CATEGORY_LABELS,
   questionPreview,
   type MistakeStatus,
@@ -193,6 +194,7 @@ export async function getStatisticsTool(args: { type?: TestType }) {
   const latestBand = formal.length > 0 ? formal[0].band : null;
 
   const byCategory = computeCategoryComparison(attempts, sectionFilter);
+  const qualityMetrics = computeStudyQualityMetrics(attempts, mistakes, sectionFilter);
   const scoreTrend = computeScoreTrend(attempts, sectionFilter);
   const readingPartTimes =
     sectionFilter === "all" || sectionFilter === "reading"
@@ -234,7 +236,8 @@ export async function getStatisticsTool(args: { type?: TestType }) {
       repeatedMistakes: mistakes.filter((m) => m.wrongCount >= 2).length,
     },
     accuracyNote:
-      "byCategory separates formalAccuracy (first-attempt mock exams) from redoAccuracy (practice/redo drills) so repeated practice does not mask weak question types.",
+      "byCategory strictly uses the earliest chronological formal mock attempt per (paperId, questionNumber) for formalAccuracy; any retake of the same paper or redo/practice drill is counted in redoAccuracy.",
+    qualityMetrics,
     byCategory,
     scoreTrend,
     partTimeStats: {

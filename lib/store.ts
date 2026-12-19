@@ -3,10 +3,19 @@
 import { create } from "zustand";
 import type { ExamAttempt } from "./analytics";
 import {
+  isLocalDraftSupported,
+  localLoadActiveDraft,
+  localLoadPendingSubmit,
+  localSaveActiveDraft,
+  localSavePendingSubmit,
+} from "./localDraft";
+import {
+  deleteActiveSessionCloud,
+  hydrateCloudActiveSession,
   isRemoteStorageAvailable,
-  loadActiveSession,
-  saveActiveSession,
-  saveAttempt,
+  loadActiveSessionCloud,
+  saveActiveSessionCloud,
+  submitAttemptCloud,
 } from "./persistence";
 import { groupQuestionNumbers, type AnswerKey, type Test } from "./schema";
 import { score, type ResponseMap, type ScoreReport } from "./scoring";
@@ -19,7 +28,10 @@ export type Phase = "idle" | "running" | "finished";
 
 export type Session = {
   paperId?: string;
+  /** Fixed attempt ID generated at start() for idempotent submit and version-guarded autosave. */
   attemptId?: string;
+  /** Monotonically increasing revision counter preventing stale/out-of-order overwrites. */
+  version?: number;
   test: Test;
   key: AnswerKey;
   /** Reading and final review use a deadline. Listening follows the recording. */
@@ -65,8 +77,16 @@ type State = {
   report: ScoreReport | null;
   /** How the test ended — shown on the results page. */
   endedBy: "time" | "manual" | null;
-  /** Non-null when IndexedDB / browser storage persistence fails. */
+  /** Non-null when autosave (local or cloud) fails. Never masks submitError. */
   storageError: string | null;
+  /** Non-null when another device started a different exam and cloud autosave paused to avoid clobbering it. */
+  sessionConflict: string | null;
+  /** Non-null when transactional exam submission failed and needs retry. */
+  submitError: string | null;
+  /** True while POST /api/study/submit is in flight. */
+  submitting: boolean;
+  /** Attempt persisted locally awaiting successful transactional upload to Neon. */
+  pendingSubmission: ExamAttempt | null;
   lastSavedAt: number | null;
   contrast: Contrast;
   textSize: TextSize;
@@ -87,7 +107,7 @@ type State = {
   advanceAudio: (part: number) => void;
   setVolume: (v: number) => void;
   recordPartTime: (part: number, deltaMs: number) => void;
-  syncRemainingTime: (flushImmediate?: boolean) => void;
+  syncRemainingTime: (flushImmediate?: boolean, syncCloud?: boolean) => void;
   resumeSavedSession: () => boolean;
   openAttemptReview: (attempt: ExamAttempt) => boolean;
 
@@ -102,6 +122,8 @@ type State = {
   setSplitRatio: (r: number) => void;
   dismissStorageError: () => void;
   retrySaveSession: () => Promise<boolean>;
+  forceTakeoverCloudSession: () => Promise<boolean>;
+  retrySubmit: () => Promise<boolean>;
 
   submit: (reason: "time" | "manual") => void;
   reset: () => void;
@@ -109,8 +131,19 @@ type State = {
 
 const PREFS_KEY = "ielts.prefs";
 const SESSION_KEY = "ielts.session";
+const PENDING_SUBMIT_KEY = "ielts.pending_submit";
+
+const LOCAL_DRAFT_DEBOUNCE_MS = 150;
+const CLOUD_AUTOSAVE_DEBOUNCE_MS = 5000;
 
 type Prefs = { contrast: Contrast; textSize: TextSize; splitRatio: number };
+
+function generateAttemptId(now: number): string {
+  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+    return `attempt-${crypto.randomUUID()}`;
+  }
+  return `attempt-${now}-${Math.random().toString(36).slice(2, 10)}`;
+}
 
 function loadPrefs(): Prefs {
   const fallback: Prefs = { contrast: "bw", textSize: "regular", splitRatio: 0.5 };
@@ -132,6 +165,30 @@ function savePrefs(p: Prefs): void {
   }
 }
 
+function savePendingSubmitMirror(attempt: ExamAttempt | null): void {
+  if (typeof window !== "undefined") {
+    try {
+      if (attempt === null) window.localStorage.removeItem(PENDING_SUBMIT_KEY);
+      else window.localStorage.setItem(PENDING_SUBMIT_KEY, JSON.stringify(attempt));
+    } catch {
+      /* ignore localStorage quota errors; IndexedDB still holds it */
+    }
+  }
+  if (isLocalDraftSupported()) {
+    void localSavePendingSubmit(attempt).catch(() => {});
+  }
+}
+
+function loadPendingSubmitSync(): ExamAttempt | null {
+  if (typeof window === "undefined") return null;
+  try {
+    const raw = window.localStorage.getItem(PENDING_SUBMIT_KEY);
+    return raw ? (JSON.parse(raw) as ExamAttempt) : null;
+  } catch {
+    return null;
+  }
+}
+
 function normaliseSession(parsed: Session): Session {
   const next: Session = { ...parsed };
   next.position ??= 0;
@@ -150,63 +207,175 @@ function normaliseSession(parsed: Session): Session {
   next.responses ??= {};
   next.partTimeMs ??= {};
   next.startedAt ??= next.updatedAt ?? Date.now();
+  next.attemptId ??= generateAttemptId(next.startedAt);
+  next.version = typeof next.version === "number" && next.version >= 1 ? next.version : 1;
   return next;
 }
 
-let remoteSaveTimer: number | null = null;
-let pendingRemoteSession: Session | null | undefined = undefined;
+/* ---------------------------------------------------------------------------
+ * High-frequency local IndexedDB draft cache + low-frequency versioned Neon sync
+ * ------------------------------------------------------------------------- */
 
-function reportStorageFailure(message: string) {
-  useTestStore.setState({ storageError: message });
+let localDraftTimer: number | null = null;
+let pendingLocalDraft: Session | null | undefined = undefined;
+
+let cloudSaveTimer: number | null = null;
+let pendingCloudSave: { session: Session; forceReplace: boolean; keepalive: boolean } | null = null;
+let cloudPausedDueToConflict = false;
+
+function cancelAllAutosaves(): void {
+  if (typeof window !== "undefined") {
+    if (localDraftTimer !== null) {
+      window.clearTimeout(localDraftTimer);
+      localDraftTimer = null;
+    }
+    if (cloudSaveTimer !== null) {
+      window.clearTimeout(cloudSaveTimer);
+      cloudSaveTimer = null;
+    }
+  }
+  pendingLocalDraft = undefined;
+  pendingCloudSave = null;
 }
 
-function flushRemoteSession(session: Session | null, keepalive = false): Promise<boolean> {
-  if (!isRemoteStorageAvailable()) return Promise.resolve(true);
-  return saveActiveSession(session, keepalive)
-    .then(() => {
-      useTestStore.setState({
-        storageError: null,
-        lastSavedAt: session ? Date.now() : useTestStore.getState().lastSavedAt,
-      });
-      return true;
-    })
+function flushLocalDraft(session: Session | null): Promise<boolean> {
+  if (!isLocalDraftSupported()) return Promise.resolve(true);
+  return localSaveActiveDraft(session)
+    .then(() => true)
     .catch((err: unknown) => {
-      const reason = err instanceof Error ? err.message : "无法连接到云端数据库。";
-      reportStorageFailure(`自动保存失败（Neon）：${reason} 请重试或先导出当前进度备份。`);
+      const reason = err instanceof Error ? err.message : "本地缓存写入失败";
+      useTestStore.setState({
+        storageError: `本地容灾缓存写入失败（${reason}），请保持网络连接或及时导出进度。`,
+      });
       return false;
     });
 }
 
-function scheduleRemoteSave(session: Session | null, immediate = false, keepalive = false): void {
-  if (!isRemoteStorageAvailable()) return;
-  pendingRemoteSession = session;
+function scheduleLocalDraftSave(session: Session | null, immediate = false): void {
+  if (!isLocalDraftSupported()) return;
+  pendingLocalDraft = session;
   if (immediate) {
-    if (remoteSaveTimer !== null) {
-      window.clearTimeout(remoteSaveTimer);
-      remoteSaveTimer = null;
+    if (localDraftTimer !== null) {
+      window.clearTimeout(localDraftTimer);
+      localDraftTimer = null;
     }
-    const target = pendingRemoteSession;
-    pendingRemoteSession = undefined;
-    void flushRemoteSession(target, keepalive);
+    const target = pendingLocalDraft;
+    pendingLocalDraft = undefined;
+    void flushLocalDraft(target);
     return;
   }
-  if (remoteSaveTimer !== null) return;
-  remoteSaveTimer = window.setTimeout(() => {
-    remoteSaveTimer = null;
-    const target = pendingRemoteSession;
-    pendingRemoteSession = undefined;
-    if (target !== undefined) void flushRemoteSession(target, false);
-  }, 500);
+  if (localDraftTimer !== null) return;
+  localDraftTimer = window.setTimeout(() => {
+    localDraftTimer = null;
+    const target = pendingLocalDraft;
+    pendingLocalDraft = undefined;
+    if (target !== undefined) void flushLocalDraft(target);
+  }, LOCAL_DRAFT_DEBOUNCE_MS);
+}
+
+function flushCloudSession(
+  session: Session,
+  options?: { forceReplace?: boolean; keepalive?: boolean },
+): Promise<boolean> {
+  if (!isRemoteStorageAvailable()) return Promise.resolve(true);
+  if (cloudPausedDueToConflict && !options?.forceReplace) return Promise.resolve(false);
+
+  // Never send autosave for a session that is already finished in store.
+  const live = useTestStore.getState();
+  if (live.phase !== "running" && live.session?.attemptId === session.attemptId) {
+    return Promise.resolve(true);
+  }
+
+  return saveActiveSessionCloud(session, options)
+    .then((res) => {
+      if (res.conflict) {
+        cloudPausedDueToConflict = true;
+        useTestStore.setState({
+          sessionConflict:
+            res.error ?? "检测到另一台设备或标签页开启了新考试，已暂停云端自动保存以防互相覆盖（本地草稿仍持续保存）。",
+        });
+        return false;
+      }
+      if (res.alreadySubmitted) {
+        return true;
+      }
+      if (options?.forceReplace) {
+        cloudPausedDueToConflict = false;
+      }
+      useTestStore.setState({
+        storageError: null,
+        sessionConflict: options?.forceReplace ? null : useTestStore.getState().sessionConflict,
+        lastSavedAt: Date.now(),
+      });
+      return true;
+    })
+    .catch((err: unknown) => {
+      const reason = err instanceof Error ? err.message : "网络连接中断";
+      useTestStore.setState({
+        storageError: `云端自动保存失败（${reason}），当前进度已安全保存在本地缓存中，恢复网络后将自动同步。`,
+      });
+      return false;
+    });
+}
+
+function scheduleCloudSessionSave(
+  session: Session,
+  options?: { immediate?: boolean; forceReplace?: boolean; keepalive?: boolean },
+): void {
+  if (!isRemoteStorageAvailable()) return;
+  if (cloudPausedDueToConflict && !options?.forceReplace) return;
+
+  pendingCloudSave = {
+    session,
+    forceReplace: Boolean(options?.forceReplace || pendingCloudSave?.forceReplace),
+    keepalive: Boolean(options?.keepalive),
+  };
+
+  if (options?.immediate) {
+    if (cloudSaveTimer !== null) {
+      window.clearTimeout(cloudSaveTimer);
+      cloudSaveTimer = null;
+    }
+    const target = pendingCloudSave;
+    pendingCloudSave = null;
+    if (target) {
+      void flushCloudSession(target.session, {
+        forceReplace: target.forceReplace,
+        keepalive: target.keepalive,
+      });
+    }
+    return;
+  }
+
+  if (cloudSaveTimer !== null) return;
+  cloudSaveTimer = window.setTimeout(() => {
+    cloudSaveTimer = null;
+    const target = pendingCloudSave;
+    pendingCloudSave = null;
+    if (target) {
+      void flushCloudSession(target.session, {
+        forceReplace: target.forceReplace,
+        keepalive: target.keepalive,
+      });
+    }
+  }, CLOUD_AUTOSAVE_DEBOUNCE_MS);
 }
 
 /**
- * Persists the active session to Neon PostgreSQL (cross-device & survives tab close)
- * while mirroring synchronously to sessionStorage for instant same-tab refresh and unit tests.
+ * Persists the active session across three tiers:
+ * 1. sessionStorage (synchronous, same-tab refresh & unit tests)
+ * 2. IndexedDB local draft cache (150ms debounce, offline/crash safety)
+ * 3. Neon lightweight versioned cloud state (5s debounce, cross-device resume)
  */
 function saveSession(
   session: Session | null,
-  immediate = false,
-  options?: { keepalive?: boolean; skipRemote?: boolean },
+  options?: {
+    immediateLocal?: boolean;
+    immediateCloud?: boolean;
+    skipCloud?: boolean;
+    forceReplace?: boolean;
+    keepalive?: boolean;
+  },
 ): void {
   if (typeof window === "undefined") return;
   let syncFailed = false;
@@ -220,10 +389,20 @@ function saveSession(
     syncFailed = true;
   }
 
-  if (!options?.skipRemote && isRemoteStorageAvailable()) {
-    scheduleRemoteSave(session, immediate, options?.keepalive ?? false);
+  if (isLocalDraftSupported()) {
+    scheduleLocalDraftSave(session, Boolean(options?.immediateLocal || options?.immediateCloud));
   } else if (syncFailed) {
-    reportStorageFailure("浏览器临时存储已满或被禁用，当前答题进度可能无法保存。");
+    useTestStore.setState({
+      storageError: "浏览器本地存储已满或被禁用，当前答题进度可能无法保存。",
+    });
+  }
+
+  if (!options?.skipCloud && session !== null && isRemoteStorageAvailable()) {
+    scheduleCloudSessionSave(session, {
+      immediate: options?.immediateCloud,
+      forceReplace: options?.forceReplace,
+      keepalive: options?.keepalive,
+    });
   }
 }
 
@@ -243,11 +422,11 @@ function computeRemainingMs(session: Session): number | null {
   return Math.max(0, session.endsAt - Date.now());
 }
 
-/** Mutates the session in place and persists, keeping the two in step. */
+/** Mutates the session in place, increments its revision version, and persists cleanly. */
 function withSession(
   state: State,
   update: (s: Session) => Session,
-  options?: { immediate?: boolean; allowWhileFinished?: boolean },
+  options?: { immediateCloud?: boolean; allowWhileFinished?: boolean },
 ): Partial<State> {
   if (!state.session) return {};
   if (!options?.allowWhileFinished && state.phase !== "running") return {};
@@ -258,11 +437,13 @@ function withSession(
   const now = Date.now();
   const next: Session = {
     ...updated,
+    version: (state.session.version ?? 1) + 1,
     updatedAt: now,
     remainingMs: updated.endsAt !== null ? Math.max(0, updated.endsAt - now) : updated.remainingMs ?? null,
   };
-  saveSession(next, options?.immediate, {
-    skipRemote: state.phase === "finished",
+  saveSession(next, {
+    immediateCloud: options?.immediateCloud,
+    skipCloud: state.phase === "finished",
   });
   return { session: next, lastSavedAt: now };
 }
@@ -278,7 +459,7 @@ function buildExamAttempt(session: Session, report: ScoreReport, reason: "manual
   const trackedSeconds = parts.reduce((sum, p) => sum + p.timeSeconds, 0);
   const wallSeconds = Math.max(0, Math.round((finishedAt - startedAt) / 1000));
   const totalTimeSeconds = trackedSeconds > 0 ? trackedSeconds : wallSeconds;
-  const id = session.attemptId ?? `attempt-${finishedAt}-${Math.random().toString(36).slice(2, 8)}`;
+  const id = session.attemptId ?? generateAttemptId(startedAt);
 
   return {
     id,
@@ -315,6 +496,35 @@ function buildExamAttempt(session: Session, report: ScoreReport, reason: "manual
   };
 }
 
+async function performTransactionalSubmit(attempt: ExamAttempt): Promise<boolean> {
+  if (!isRemoteStorageAvailable()) {
+    return true;
+  }
+  useTestStore.setState({ submitting: true });
+  try {
+    await submitAttemptCloud(attempt);
+    savePendingSubmitMirror(null);
+    if (isLocalDraftSupported()) {
+      void localSaveActiveDraft(null).catch(() => {});
+    }
+    useTestStore.setState({
+      submitting: false,
+      submitError: null,
+      pendingSubmission: null,
+      lastSavedAt: Date.now(),
+    });
+    return true;
+  } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message : "网络连接异常";
+    useTestStore.setState({
+      submitting: false,
+      submitError: `交卷成绩尚未同步到云端（${msg}）。成绩已暂存在本机，请点击「重试交卷」或先导出备份。`,
+      pendingSubmission: attempt,
+    });
+    return false;
+  }
+}
+
 export const useTestStore = create<State>((set, get) => ({
   hydrated: false,
   phase: "idle",
@@ -322,16 +532,25 @@ export const useTestStore = create<State>((set, get) => ({
   report: null,
   endedBy: null,
   storageError: null,
+  sessionConflict: null,
+  submitError: null,
+  submitting: false,
+  pendingSubmission: null,
   lastSavedAt: null,
   contrast: "bw",
   textSize: "regular",
   splitRatio: 0.5,
 
   start: (test, key, practice, durations = [], volume = 0.8, paperId) => {
+    cancelAllAutosaves();
+    cloudPausedDueToConflict = false;
     const now = Date.now();
+    const attemptId = generateAttemptId(now);
     const endsAt = practice || test.type === "listening" ? null : now + test.durationSeconds * 1000;
     const session: Session = {
       paperId,
+      attemptId,
+      version: 1,
       test,
       key,
       endsAt,
@@ -351,8 +570,16 @@ export const useTestStore = create<State>((set, get) => ({
       durations,
       position: 0,
     };
-    saveSession(session, true);
-    set({ phase: "running", session, report: null, endedBy: null, lastSavedAt: now });
+    saveSession(session, { immediateLocal: true, immediateCloud: true, forceReplace: true });
+    set({
+      phase: "running",
+      session,
+      report: null,
+      endedBy: null,
+      storageError: null,
+      sessionConflict: null,
+      lastSavedAt: now,
+    });
   },
 
   answer: (n, value) =>
@@ -420,7 +647,7 @@ export const useTestStore = create<State>((set, get) => ({
             position: 0,
           };
         },
-        { immediate: true },
+        { immediateCloud: true },
       ),
     ),
 
@@ -439,25 +666,31 @@ export const useTestStore = create<State>((set, get) => ({
       return { session: next };
     }),
 
-  syncRemainingTime: (flushImmediate = false) => {
+  syncRemainingTime: (flushImmediate = false, syncCloud = false) => {
     const { session, phase } = get();
     if (!session || phase !== "running") return;
     const now = Date.now();
     const next: Session = {
       ...session,
+      version: (session.version ?? 1) + 1,
       remainingMs: computeRemainingMs(session),
       updatedAt: now,
     };
-    saveSession(next, flushImmediate, { keepalive: flushImmediate });
+    saveSession(next, {
+      immediateLocal: flushImmediate,
+      immediateCloud: flushImmediate,
+      skipCloud: !flushImmediate && !syncCloud,
+      keepalive: flushImmediate,
+    });
     set({ session: next, lastSavedAt: now });
   },
 
   resumeSavedSession: () => {
     const { session } = get();
     if (!session || session.endedBy) return false;
+    cloudPausedDueToConflict = false;
     const now = Date.now();
     let endsAt = session.endsAt;
-    // If a timed exam was paused across tab closure, restore its saved remainingMs.
     if (session.remainingMs != null && session.remainingMs > 0) {
       if (endsAt === null || endsAt <= now) {
         endsAt = now + session.remainingMs;
@@ -467,13 +700,21 @@ export const useTestStore = create<State>((set, get) => ({
     }
     const resumed: Session = {
       ...session,
+      version: (session.version ?? 1) + 1,
       endsAt,
       paused: false,
       remainingMs: endsAt !== null ? Math.max(0, endsAt - now) : session.remainingMs ?? null,
       updatedAt: now,
     };
-    saveSession(resumed, true);
-    set({ phase: "running", session: resumed, report: null, endedBy: null, lastSavedAt: now });
+    saveSession(resumed, { immediateLocal: true, immediateCloud: true, forceReplace: true });
+    set({
+      phase: "running",
+      session: resumed,
+      report: null,
+      endedBy: null,
+      sessionConflict: null,
+      lastSavedAt: now,
+    });
     return true;
   },
 
@@ -485,6 +726,7 @@ export const useTestStore = create<State>((set, get) => ({
     const reviewSession: Session = {
       paperId: attempt.paperId,
       attemptId: attempt.id,
+      version: 1,
       test: snap.test,
       key: snap.key,
       endsAt: null,
@@ -510,7 +752,6 @@ export const useTestStore = create<State>((set, get) => ({
       volume: 0.8,
     };
     const report = score(snap.test, snap.key, snap.responses);
-    // Keep historical review in memory/sessionStorage without overwriting an unfinished IDB session if one exists.
     set({
       phase: "finished",
       session: reviewSession,
@@ -596,14 +837,35 @@ export const useTestStore = create<State>((set, get) => ({
     set({ splitRatio });
   },
   dismissStorageError: () => set({ storageError: null }),
+
   retrySaveSession: async () => {
     const { session, phase } = get();
-    return flushRemoteSession(phase === "running" ? session : null);
+    if (!session || phase !== "running") return true;
+    const localOk = await flushLocalDraft(session);
+    const cloudOk = await flushCloudSession(session, { forceReplace: false });
+    return localOk && cloudOk;
+  },
+
+  forceTakeoverCloudSession: async () => {
+    const { session, phase } = get();
+    if (!session || phase !== "running") return false;
+    const bumped: Session = { ...session, version: (session.version ?? 1) + 1, updatedAt: Date.now() };
+    set({ session: bumped });
+    return flushCloudSession(bumped, { forceReplace: true });
+  },
+
+  retrySubmit: async () => {
+    const { pendingSubmission } = get();
+    if (!pendingSubmission) return true;
+    return performTransactionalSubmit(pendingSubmission);
   },
 
   submit: (reason) => {
     const { session } = get();
     if (!session || get().phase !== "running") return;
+    // Cancel any queued autosaves so a late autosave cannot race with submission.
+    cancelAllAutosaves();
+
     const report = score(session.test, session.key, session.responses);
     if (session.endsAt !== null && session.endsAt <= Date.now()) reason = "time";
     const attempt = buildExamAttempt(session, report, reason);
@@ -614,22 +876,50 @@ export const useTestStore = create<State>((set, get) => ({
       remainingMs: 0,
       updatedAt: attempt.finishedAt,
     };
-    // Keep finished session in sessionStorage so refreshing /results still works,
-    // while clearing the active unfinished session in Neon and saving the attempt.
-    saveSession(finished, true, { skipRemote: true });
+
+    // Keep finished session in sessionStorage so refreshing /results still works.
+    saveSession(finished, { immediateLocal: false, skipCloud: true });
+
     if (isRemoteStorageAvailable()) {
-      scheduleRemoteSave(null, true, false);
-      void saveAttempt(attempt).catch((err: unknown) => {
-        const msg = err instanceof Error ? err.message : "未知错误";
-        reportStorageFailure(`保存考试历史记录到 Neon 失败：${msg}`);
+      // Persist pendingSubmission locally BEFORE hitting Neon so a crash or network drop never loses scores.
+      savePendingSubmitMirror(attempt);
+      set({
+        phase: "finished",
+        session: finished,
+        report,
+        endedBy: reason,
+        pendingSubmission: attempt,
+        submitError: null,
+        sessionConflict: null,
+        lastSavedAt: attempt.finishedAt,
+      });
+      void performTransactionalSubmit(attempt);
+    } else {
+      set({
+        phase: "finished",
+        session: finished,
+        report,
+        endedBy: reason,
+        lastSavedAt: attempt.finishedAt,
       });
     }
-    set({ phase: "finished", session: finished, report, endedBy: reason, lastSavedAt: attempt.finishedAt });
   },
 
   reset: () => {
-    saveSession(null, true);
-    set({ phase: "idle", session: null, report: null, endedBy: null });
+    cancelAllAutosaves();
+    cloudPausedDueToConflict = false;
+    const attemptId = get().session?.attemptId;
+    saveSession(null, { immediateLocal: true, skipCloud: true });
+    if (isRemoteStorageAvailable()) {
+      void deleteActiveSessionCloud(attemptId).catch(() => {});
+    }
+    set({
+      phase: "idle",
+      session: null,
+      report: null,
+      endedBy: null,
+      sessionConflict: null,
+    });
   },
 }));
 
@@ -637,17 +927,27 @@ function prefsOf(s: State): Prefs {
   return { contrast: s.contrast, textSize: s.textSize, splitRatio: s.splitRatio };
 }
 
-function applyRecoveredSession(prefs: Prefs, stored: Session | null, fromIndexedDB: boolean): void {
+function applyRecoveredSession(
+  prefs: Prefs,
+  stored: Session | null,
+  fromPersistentStore: boolean,
+  pendingSubmission: ExamAttempt | null = null,
+): void {
+  const pendingPatch = pendingSubmission
+    ? {
+        pendingSubmission,
+        submitError: "上次交卷因网络异常未能保存到云端，成绩已保留在本机，请点击「重试交卷」。",
+      }
+    : {};
+
   if (!stored) {
-    useTestStore.setState({ ...prefs, hydrated: true });
+    useTestStore.setState({ ...prefs, ...pendingPatch, hydrated: true });
     return;
   }
 
   const now = Date.now();
-  // When recovering a session from IndexedDB after closing a tab, keep unfinished
-  // timed exams resumable via remainingMs instead of silently forfeiting them.
   const canResumeFromPause =
-    fromIndexedDB &&
+    fromPersistentStore &&
     !stored.endedBy &&
     stored.remainingMs != null &&
     stored.remainingMs > 0 &&
@@ -660,6 +960,7 @@ function applyRecoveredSession(prefs: Prefs, stored: Session | null, fromIndexed
 
   useTestStore.setState({
     ...prefs,
+    ...pendingPatch,
     hydrated: true,
     lastSavedAt: recovered.updatedAt ?? null,
     phase: endedBy ? ("finished" as const) : ("running" as const),
@@ -669,47 +970,79 @@ function applyRecoveredSession(prefs: Prefs, stored: Session | null, fromIndexed
   });
 }
 
+function pickNewerCandidate(
+  candidates: { session: Session; persistent: boolean }[],
+): { session: Session; persistent: boolean } | null {
+  if (candidates.length === 0) return null;
+  return candidates.reduce((best, cur) => {
+    if (best.session.attemptId && best.session.attemptId === cur.session.attemptId) {
+      const bestVer = best.session.version ?? 0;
+      const curVer = cur.session.version ?? 0;
+      if (curVer !== bestVer) return curVer > bestVer ? cur : best;
+    }
+    return (cur.session.updatedAt ?? 0) > (best.session.updatedAt ?? 0) ? cur : best;
+  });
+}
+
 /**
- * Applies stored preferences and recovers an interrupted run. Called once from
- * the root layout — never during render, to keep hydration deterministic.
+ * Applies stored preferences and recovers any interrupted run or pending failed submission
+ * from local IndexedDB draft cache + Neon PostgreSQL.
  */
 export function hydrateStore(): void {
   const prefs = loadPrefs();
   const syncStored = loadStoredSession();
+  const syncPending = loadPendingSubmitSync();
 
-  if (!isRemoteStorageAvailable()) {
-    applyRecoveredSession(prefs, syncStored, false);
+  if (!isRemoteStorageAvailable() && !isLocalDraftSupported()) {
+    applyRecoveredSession(prefs, syncStored, false, syncPending);
     return;
   }
 
-  // Apply preferences immediately, then recover the most recent session from Neon.
   useTestStore.setState({ ...prefs });
 
-  void loadActiveSession()
-    .then((remoteStored) => {
-      // Do not overwrite if the user already started a new session before hydration finished.
-      if (useTestStore.getState().session && useTestStore.getState().hydrated) return;
-      const remoteNorm = remoteStored ? normaliseSession(remoteStored) : null;
-      const candidate =
-        remoteNorm && syncStored
-          ? (remoteNorm.updatedAt ?? 0) >= (syncStored.updatedAt ?? 0)
-            ? { session: remoteNorm, fromRemote: true }
-            : { session: syncStored, fromRemote: false }
-          : remoteNorm
-            ? { session: remoteNorm, fromRemote: true }
-            : syncStored
-              ? { session: syncStored, fromRemote: false }
-              : null;
+  void (async () => {
+    const [localDraft, localPending, cloudRes] = await Promise.all([
+      localLoadActiveDraft().catch(() => null),
+      localLoadPendingSubmit().catch(() => null),
+      loadActiveSessionCloud().catch((err: unknown) => {
+        const msg = err instanceof Error ? err.message : "无法读取云端进度";
+        useTestStore.setState({
+          storageError: `读取 Neon 云端进度失败（${msg}），已优先从本地容灾缓存恢复。`,
+        });
+        return { configured: false, raw: null, attemptId: null, version: 0 };
+      }),
+    ]);
 
-      applyRecoveredSession(prefs, candidate?.session ?? null, candidate?.fromRemote ?? false);
-    })
-    .catch((err: unknown) => {
-      const msg = err instanceof Error ? err.message : "无法读取云端进度";
-      useTestStore.setState({
-        storageError: `读取 Neon 未完成进度失败（${msg}），已使用当前标签页临时缓存。`,
-      });
-      applyRecoveredSession(prefs, syncStored, false);
-    });
+    if (useTestStore.getState().session && useTestStore.getState().hydrated) return;
+
+    const pendingSubmission = localPending ?? syncPending;
+
+    // Hydrate lightweight cloud active session (from R2 if paper JSON was omitted).
+    let cloudSession: Session | null = null;
+    if (cloudRes.raw) {
+      const localMatchesCloud =
+        localDraft &&
+        cloudRes.attemptId &&
+        localDraft.attemptId === cloudRes.attemptId &&
+        (localDraft.version ?? 0) >= cloudRes.version;
+      if (!localMatchesCloud) {
+        cloudSession = await hydrateCloudActiveSession(cloudRes.raw).catch(() => null);
+      }
+    }
+
+    const candidates: { session: Session; persistent: boolean }[] = [];
+    if (syncStored) candidates.push({ session: syncStored, persistent: false });
+    if (localDraft) candidates.push({ session: normaliseSession(localDraft), persistent: true });
+    if (cloudSession) candidates.push({ session: normaliseSession(cloudSession), persistent: true });
+
+    // Ignore any active draft whose attemptId matches a pending failed submission (already finished!).
+    const filtered = pendingSubmission
+      ? candidates.filter((c) => c.session.attemptId !== pendingSubmission.id)
+      : candidates;
+
+    const winner = pickNewerCandidate(filtered);
+    applyRecoveredSession(prefs, winner?.session ?? null, winner?.persistent ?? false, pendingSubmission);
+  })();
 }
 
 /**

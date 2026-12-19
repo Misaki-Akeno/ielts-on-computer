@@ -7,10 +7,17 @@ import {
   computeCategoryStats,
   computePartTimeStats,
   computeScoreTrend,
+  computeStudyQualityMetrics,
   questionPreview,
   type ExamAttempt,
+  type MistakeItem,
 } from "../lib/analytics";
-import { validateBackupPayload } from "../lib/persistence";
+import {
+  exportLearningData,
+  toCloudActiveSession,
+  validateBackupPayload,
+} from "../lib/persistence";
+import { buildMistakeItem } from "../components/results/ResultsScreen";
 import { practiceAnswerKey, selectSubsetTest } from "../lib/practice";
 import { AnswerKeySchema, TestSchema, testQuestionNumbers } from "../lib/schema";
 import { score } from "../lib/scoring";
@@ -183,5 +190,224 @@ test("resumeSavedSession restores remainingMs after tab pause and tracks partTim
   } finally {
     api.reset();
     Date.now = now;
+  }
+});
+
+test("same-paper formal retake counts only earliest formal attempt as first-attempt accuracy", () => {
+  const wrongReport = score(demoReading, demoReadingKey, {});
+  const perfectQuestions = wrongReport.questions.map((q) => ({ ...q, correct: true, blank: false }));
+
+  const firstFormal: ExamAttempt = {
+    id: "formal-1",
+    paperId: "cambridge-20/test-1-reading",
+    title: "Cambridge 20 · Test 1",
+    type: "reading",
+    startedAt: 1000,
+    finishedAt: 2000,
+    endedBy: "manual",
+    isPractice: false,
+    isRedo: false,
+    raw: wrongReport.raw,
+    total: wrongReport.total,
+    band: wrongReport.band,
+    totalTimeSeconds: 600,
+    parts: [],
+    questions: wrongReport.questions,
+  };
+  const secondFormalRetake: ExamAttempt = {
+    ...firstFormal,
+    id: "formal-2",
+    startedAt: 5000,
+    finishedAt: 6000,
+    raw: perfectQuestions.length,
+    band: 9,
+    questions: perfectQuestions,
+  };
+
+  // Pass out of chronological order to ensure sorting works properly.
+  const comparison = computeCategoryComparison([secondFormalRetake, firstFormal], "reading");
+  for (const row of comparison) {
+    assert.equal(row.formalAccuracy, 0, `${row.category} first attempt should remain 0%`);
+    assert.equal(row.redoAccuracy, 100, `${row.category} retake should count in redoAccuracy`);
+  }
+
+  const mistakes: MistakeItem[] = [
+    {
+      id: "cambridge-20/test-1-reading::q1",
+      paperId: "cambridge-20/test-1-reading",
+      testTitle: "Test 1",
+      type: "reading",
+      part: 1,
+      questionNumber: 1,
+      groupType: "matching",
+      questionType: "heading_matching",
+      promptPreview: "Q1",
+      expected: "iv",
+      lastGiven: "i",
+      wrongCount: 2,
+      reviewCount: 1,
+      status: "mastered",
+      note: "",
+      addedAt: 1000,
+      lastWrongAt: 2000,
+    },
+    {
+      id: "cambridge-20/test-1-reading::q2",
+      paperId: "cambridge-20/test-1-reading",
+      testTitle: "Test 1",
+      type: "reading",
+      part: 1,
+      questionNumber: 2,
+      groupType: "tf-ng",
+      questionType: "judgment",
+      promptPreview: "Q2",
+      expected: "TRUE",
+      lastGiven: "FALSE",
+      wrongCount: 1,
+      reviewCount: 0,
+      status: "new",
+      note: "",
+      addedAt: 1000,
+      lastWrongAt: 2000,
+    },
+  ];
+  const quality = computeStudyQualityMetrics([secondFormalRetake, firstFormal], mistakes, "reading");
+  assert.equal(quality.firstAttemptAccuracy, 0);
+  assert.equal(quality.redoAccuracy, 100);
+  assert.equal(quality.repeatErrorRate, 50);
+  assert.equal(quality.mistakeMasteryRate, 50);
+});
+
+test("buildMistakeItem deduplicates wrongCount per attemptId while incrementing on new attempts", () => {
+  const api = useTestStore.getState();
+  try {
+    api.start(demoReading, demoReadingKey, undefined, [], 0.8, "cambridge-20/test-1-reading");
+    const sessionA = useTestStore.getState().session!;
+    const q = score(demoReading, demoReadingKey, {}).questions[0];
+
+    const first = buildMistakeItem(sessionA, q, null);
+    assert.equal(first.wrongCount, 1);
+    assert.deepEqual(first.recordedAttemptIds, [sessionA.attemptId]);
+
+    // Clicking "add all wrong" a second time for the SAME attempt must NOT inflate wrongCount.
+    const dupSameAttempt = buildMistakeItem(sessionA, q, first);
+    assert.equal(dupSameAttempt.wrongCount, 1);
+    assert.deepEqual(dupSameAttempt.recordedAttemptIds, [sessionA.attemptId]);
+
+    // Getting it wrong again in a NEW attempt MUST increment wrongCount to 2.
+    const sessionB = { ...sessionA, attemptId: "attempt-second-run" };
+    const secondAttempt = buildMistakeItem(sessionB, q, dupSameAttempt);
+    assert.equal(secondAttempt.wrongCount, 2);
+    assert.deepEqual(secondAttempt.recordedAttemptIds, [sessionA.attemptId, "attempt-second-run"]);
+  } finally {
+    api.reset();
+  }
+});
+
+test("toCloudActiveSession strips heavy test/key for R2 papers and retains them for custom papers", () => {
+  const api = useTestStore.getState();
+  try {
+    api.start(demoReading, demoReadingKey, undefined, [], 0.8, "cambridge-20/test-1-reading");
+    const r2Session = useTestStore.getState().session!;
+    const cloudR2 = toCloudActiveSession(r2Session);
+    assert.equal(cloudR2.paperId, "cambridge-20/test-1-reading");
+    assert.equal(cloudR2.test, undefined);
+    assert.equal(cloudR2.key, undefined);
+    assert.ok(cloudR2.attemptId);
+    assert.ok(cloudR2.version >= 1);
+
+    api.start(demoReading, demoReadingKey);
+    const customSession = useTestStore.getState().session!;
+    const cloudCustom = toCloudActiveSession(customSession);
+    assert.ok(cloudCustom.test);
+    assert.ok(cloudCustom.key);
+  } finally {
+    api.reset();
+  }
+});
+
+test("exportLearningData rejects on network failure and submit() retries idempotently without losing attempt", async () => {
+  const origWindow = (globalThis as { window?: unknown }).window;
+  const origFetch = globalThis.fetch;
+
+  const storage = new Map<string, string>();
+  const mockStorage = {
+    getItem: (k: string) => storage.get(k) ?? null,
+    setItem: (k: string, v: string) => void storage.set(k, v),
+    removeItem: (k: string) => void storage.delete(k),
+  };
+
+  const calls: { url: string; method: string; body?: string }[] = [];
+  let failSubmit = true;
+
+  (globalThis as { window?: unknown }).window = {
+    location: { protocol: "https:" },
+    localStorage: mockStorage,
+    sessionStorage: mockStorage,
+    setTimeout: globalThis.setTimeout.bind(globalThis),
+    clearTimeout: globalThis.clearTimeout.bind(globalThis),
+  };
+
+  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+    const method = init?.method ?? "GET";
+    const body = typeof init?.body === "string" ? init.body : undefined;
+    calls.push({ url, method, body });
+
+    if (url === "/api/study/backup") {
+      return new Response(JSON.stringify({ error: "Network offline" }), { status: 502 });
+    }
+    if (url === "/api/study/session" && method === "PUT") {
+      return new Response(JSON.stringify({ configured: true, saved: true }), { status: 200 });
+    }
+    if (url === "/api/study/submit" && method === "POST") {
+      if (failSubmit) {
+        return new Response(JSON.stringify({ error: "DB timeout" }), { status: 502 });
+      }
+      return new Response(JSON.stringify({ configured: true, submitted: true }), { status: 200 });
+    }
+    return new Response(JSON.stringify({ configured: true }), { status: 200 });
+  }) as typeof fetch;
+
+  const api = useTestStore.getState();
+  try {
+    // 1. Export must reject loudly rather than returning an empty backup on failure.
+    await assert.rejects(() => exportLearningData(), /Network offline/);
+
+    // 2. Submit failure keeps pendingSubmission and submitError; does NOT call DELETE /api/study/session!
+    api.start(demoReading, demoReadingKey, undefined, [], 0.8, "cambridge-20/test-1-reading");
+    const fixedAttemptId = useTestStore.getState().session!.attemptId!;
+    assert.ok(fixedAttemptId);
+
+    api.submit("manual");
+    // Wait a microtask for async submit fetch to resolve.
+    await new Promise((r) => setTimeout(r, 20));
+
+    assert.ok(useTestStore.getState().submitError, "submitError must be set on 502");
+    assert.equal(useTestStore.getState().pendingSubmission?.id, fixedAttemptId);
+    assert.equal(
+      calls.filter((c) => c.url.startsWith("/api/study/session") && c.method === "DELETE").length,
+      0,
+      "submit must NOT issue a separate DELETE /api/study/session",
+    );
+
+    // 3. Retry submits the exact same attemptId to /api/study/submit and clears pendingSubmission on 200.
+    failSubmit = false;
+    const ok = await useTestStore.getState().retrySubmit();
+    assert.equal(ok, true);
+    assert.equal(useTestStore.getState().submitError, null);
+    assert.equal(useTestStore.getState().pendingSubmission, null);
+
+    const submitCalls = calls.filter((c) => c.url === "/api/study/submit");
+    assert.equal(submitCalls.length, 2);
+    const id1 = JSON.parse(submitCalls[0].body!).attempt.id;
+    const id2 = JSON.parse(submitCalls[1].body!).attempt.id;
+    assert.equal(id1, fixedAttemptId);
+    assert.equal(id2, fixedAttemptId);
+  } finally {
+    api.reset();
+    globalThis.fetch = origFetch;
+    if (origWindow === undefined) delete (globalThis as { window?: unknown }).window;
+    else (globalThis as { window?: unknown }).window = origWindow;
   }
 });

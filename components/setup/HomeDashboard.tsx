@@ -5,7 +5,7 @@ import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 import { listeningTime } from "@/lib/exam";
 import {
-  exportLearningData,
+  buildEmergencyDraftBackup,
   loadStudyOverview,
   triggerBackupDownload,
 } from "@/lib/persistence";
@@ -19,6 +19,10 @@ export function HomeDashboard() {
   const phase = useTestStore((s) => s.phase);
   const session = useTestStore((s) => s.session);
   const storageError = useTestStore((s) => s.storageError);
+  const submitError = useTestStore((s) => s.submitError);
+  const submitting = useTestStore((s) => s.submitting);
+  const pendingSubmission = useTestStore((s) => s.pendingSubmission);
+  const retrySubmit = useTestStore((s) => s.retrySubmit);
   const resumeSavedSession = useTestStore((s) => s.resumeSavedSession);
   const reset = useTestStore((s) => s.reset);
   const retrySaveSession = useTestStore((s) => s.retrySaveSession);
@@ -79,13 +83,48 @@ export function HomeDashboard() {
         })
       : null;
 
-  async function handleExportBackup() {
-    const backup = await exportLearningData(session);
-    triggerBackupDownload(backup);
+  function handleExportDraftBackup() {
+    triggerBackupDownload(
+      buildEmergencyDraftBackup(session, pendingSubmission),
+      pendingSubmission ? "ielts-unsynced-result" : "ielts-exam-draft",
+    );
   }
 
   return (
     <div className="space-y-4">
+      {pendingSubmission && (
+        <div
+          role="alert"
+          className="flex flex-wrap items-center justify-between gap-3 rounded-xl border-2 border-incorrect/60 bg-panel px-4 py-3 text-sm"
+        >
+          <div className="space-y-0.5">
+            <p className="font-semibold text-incorrect">
+              有 1 份未成功上传云端的交卷成绩：{pendingSubmission.title}（{pendingSubmission.raw}/{pendingSubmission.total}）
+            </p>
+            <p className="text-xs text-muted">
+              {submitError ?? "上次交卷时网络异常，成绩已安全保留在本机容灾缓存中，可一键重试提交。"}
+            </p>
+          </div>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              disabled={submitting}
+              onClick={() => void retrySubmit()}
+              className="rounded-md bg-accent px-3.5 py-1.5 text-xs font-semibold text-accent-fg disabled:opacity-60"
+            >
+              {submitting ? "正在重试…" : "立即重试交卷"}
+            </button>
+            <button
+              type="button"
+              onClick={handleExportDraftBackup}
+              className="rounded-md border border-edge-strong bg-bg px-3 py-1.5 text-xs font-medium hover:border-accent"
+            >
+              导出该成绩
+            </button>
+          </div>
+        </div>
+      )}
+
       {storageError && (
         <div
           role="alert"
@@ -102,10 +141,10 @@ export function HomeDashboard() {
             </button>
             <button
               type="button"
-              onClick={() => void handleExportBackup()}
+              onClick={handleExportDraftBackup}
               className="rounded-md bg-accent px-3 py-1 text-xs font-semibold text-accent-fg"
             >
-              导出备份
+              导出本地草稿
             </button>
           </div>
         </div>

@@ -13,9 +13,11 @@ import {
 } from "@/lib/analytics";
 import { formatBand, isStandardLength } from "@/lib/bandTables";
 import {
+  buildEmergencyDraftBackup,
   deleteMistake,
   listMistakes,
   saveMistakes,
+  triggerBackupDownload,
 } from "@/lib/persistence";
 import { findQuestion, practiceAnswerKey, selectSubsetTest } from "@/lib/practice";
 import type { QuestionResult } from "@/lib/scoring";
@@ -26,7 +28,7 @@ import { ReviewCopy } from "./ReviewCopy";
 
 type Filter = "all" | "wrong";
 
-function buildMistakeItem(
+export function buildMistakeItem(
   session: NonNullable<ReturnType<typeof useTestStore.getState>["session"]>,
   q: QuestionResult,
   existing: MistakeItem | null,
@@ -35,36 +37,52 @@ function buildMistakeItem(
   const found = findQuestion(session.test, q.n);
   const category = q.questionType ?? (found ? classifyGroup(found.group) : "gap");
   const now = Date.now();
-  return existing
-    ? {
-        ...existing,
-        lastGiven: q.given,
-        expected: q.expected,
-        wrongCount: existing.wrongCount + 1,
-        status: existing.status === "mastered" ? "reviewing" : existing.status,
-        lastWrongAt: now,
-        attemptId: session.attemptId ?? existing.attemptId,
-      }
-    : {
-        id,
-        paperId: session.paperId,
-        testTitle: session.test.title,
-        type: session.test.type,
-        part: q.part,
-        questionNumber: q.n,
-        groupType: q.groupType,
-        questionType: category,
-        promptPreview: questionPreview(session.test, q.n),
-        expected: q.expected,
-        lastGiven: q.given,
-        wrongCount: 1,
-        reviewCount: 0,
-        status: "new",
-        note: "",
-        attemptId: session.attemptId,
-        addedAt: now,
-        lastWrongAt: now,
-      };
+  const attemptId = session.attemptId;
+
+  if (existing) {
+    const prevIds = new Set<string>(existing.recordedAttemptIds ?? []);
+    if (existing.attemptId) prevIds.add(existing.attemptId);
+    const alreadyRecordedForThisAttempt = Boolean(attemptId && prevIds.has(attemptId));
+    if (attemptId) prevIds.add(attemptId);
+
+    return {
+      ...existing,
+      lastGiven: q.given,
+      expected: q.expected,
+      wrongCount: alreadyRecordedForThisAttempt
+        ? Math.max(existing.wrongCount, prevIds.size)
+        : existing.wrongCount + 1,
+      status:
+        !alreadyRecordedForThisAttempt && existing.status === "mastered"
+          ? "reviewing"
+          : existing.status,
+      lastWrongAt: alreadyRecordedForThisAttempt ? existing.lastWrongAt : now,
+      attemptId: attemptId ?? existing.attemptId,
+      recordedAttemptIds: [...prevIds],
+    };
+  }
+
+  return {
+    id,
+    paperId: session.paperId,
+    testTitle: session.test.title,
+    type: session.test.type,
+    part: q.part,
+    questionNumber: q.n,
+    groupType: q.groupType,
+    questionType: category,
+    promptPreview: questionPreview(session.test, q.n),
+    expected: q.expected,
+    lastGiven: q.given,
+    wrongCount: 1,
+    reviewCount: 0,
+    status: "new",
+    note: "",
+    attemptId,
+    recordedAttemptIds: attemptId ? [attemptId] : [],
+    addedAt: now,
+    lastWrongAt: now,
+  };
 }
 
 export function ResultsScreen() {
@@ -73,6 +91,10 @@ export function ResultsScreen() {
   const report = useTestStore((s) => s.report);
   const endedBy = useTestStore((s) => s.endedBy);
   const session = useTestStore((s) => s.session);
+  const submitError = useTestStore((s) => s.submitError);
+  const submitting = useTestStore((s) => s.submitting);
+  const pendingSubmission = useTestStore((s) => s.pendingSubmission);
+  const retrySubmit = useTestStore((s) => s.retrySubmit);
   const start = useTestStore((s) => s.start);
   const reset = useTestStore((s) => s.reset);
   const [filter, setFilter] = useState<Filter>("all");
@@ -253,7 +275,11 @@ export function ResultsScreen() {
               {endedBy === "time"
                 ? "Time expired and the test was submitted automatically."
                 : "Submitted early."}
-              {" · 已自动保存至学习记录"}
+              {submitting
+                ? " · 正在同步成绩到 Neon…"
+                : submitError || pendingSubmission
+                  ? " · 云端成绩待同步（请点击下方重试交卷）"
+                  : " · 已保存至云端学习记录"}
             </p>
           )}
         </div>
@@ -297,6 +323,39 @@ export function ResultsScreen() {
           </Link>
         </div>
       </header>
+
+      {(submitError || pendingSubmission) && (
+        <div
+          role="alert"
+          className="no-print mt-4 flex flex-wrap items-center justify-between gap-3 rounded-lg border-2 border-[var(--incorrect)]/60 bg-[var(--bg-panel)] px-4 py-3 text-sm"
+        >
+          <span className="font-medium text-[var(--incorrect)]">
+            {submitError ?? "本次交卷记录尚未确认写入云端，请点击「重试交卷」完成同步。"}
+          </span>
+          <div className="flex flex-wrap gap-2">
+            <button
+              type="button"
+              disabled={submitting}
+              onClick={() => void retrySubmit()}
+              className="rounded bg-[var(--accent)] px-3.5 py-1.5 text-xs font-semibold text-[var(--accent-fg)] disabled:opacity-60"
+            >
+              {submitting ? "正在重试交卷…" : "重试交卷"}
+            </button>
+            <button
+              type="button"
+              onClick={() =>
+                triggerBackupDownload(
+                  buildEmergencyDraftBackup(null, pendingSubmission),
+                  "ielts-unsynced-result",
+                )
+              }
+              className="rounded border border-[var(--border-strong)] px-3 py-1.5 text-xs font-medium"
+            >
+              导出本次成绩备份
+            </button>
+          </div>
+        </div>
+      )}
 
       {statusNotice && (
         <div

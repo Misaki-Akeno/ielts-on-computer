@@ -8,6 +8,7 @@ import {
   computeCategoryComparison,
   computePartTimeStats,
   computeScoreTrend,
+  computeStudyQualityMetrics,
   formatMinutesSeconds,
   type ExamAttempt,
   type MistakeItem,
@@ -155,6 +156,10 @@ export function HistoryScreen() {
     () => computeCategoryComparison(attempts, sectionFilter),
     [attempts, sectionFilter],
   );
+  const qualityMetrics = useMemo(
+    () => computeStudyQualityMetrics(attempts, mistakes, sectionFilter),
+    [attempts, mistakes, sectionFilter],
+  );
   const scoreTrend = useMemo(
     () => computeScoreTrend(attempts, sectionFilter),
     [attempts, sectionFilter],
@@ -178,7 +183,6 @@ export function HistoryScreen() {
   const bestBand =
     filteredFormal.length > 0 ? Math.max(...filteredFormal.map((a) => a.band)) : null;
   const repeatedCount = mistakes.filter((m) => m.wrongCount >= 2).length;
-  const pendingMistakes = mistakes.filter((m) => m.status !== "mastered").length;
 
   async function hydrateAttemptSnapshot(attempt: ExamAttempt): Promise<ExamAttempt | null> {
     if (attempt.snapshot) return attempt;
@@ -505,11 +509,14 @@ export function HistoryScreen() {
             <div className="space-y-6">
               <section className="grid grid-cols-2 gap-3 sm:grid-cols-4">
                 <StatCard label="正式模考次数" value={String(filteredFormal.length)} />
-                <StatCard label="平均分" value={avgBand !== null ? formatBand(Math.round(avgBand * 2) / 2) : "—"} />
-                <StatCard label="最高分" value={bestBand !== null ? formatBand(bestBand) : "—"} />
+                <StatCard label="平均 / 最高 Band" value={avgBand !== null && bestBand !== null ? `${formatBand(Math.round(avgBand * 2) / 2)} / ${formatBand(bestBand)}` : "—"} />
                 <StatCard
-                  label="待复习 / 重复错题"
-                  value={`${pendingMistakes} / ${repeatedCount}`}
+                  label="首次 / 重做正确率"
+                  value={`${qualityMetrics.firstAttemptAccuracy !== null ? `${qualityMetrics.firstAttemptAccuracy}%` : "—"} / ${qualityMetrics.redoAccuracy !== null ? `${qualityMetrics.redoAccuracy}%` : "—"}`}
+                />
+                <StatCard
+                  label="重复错误率 / 掌握率"
+                  value={`${qualityMetrics.repeatErrorRate !== null ? `${qualityMetrics.repeatErrorRate}%` : "—"} / ${qualityMetrics.mistakeMasteryRate !== null ? `${qualityMetrics.mistakeMasteryRate}%` : "—"}`}
                 />
               </section>
 
@@ -519,7 +526,7 @@ export function HistoryScreen() {
                   <div>
                     <h2 className="text-lg font-bold">薄弱题型统计</h2>
                     <p className="mt-0.5 text-xs text-muted">
-                      默认按<strong>首次正式模考正确率</strong>从低到高排序，重做/单题练习单独列示，避免反复刷题掩盖薄弱项
+                      严格按「试卷 ID + 题号」取<strong>最早一次正式作答</strong>计算首次正确率；同卷二刷、错题重做与单题练习统一计入右侧「重做/再刷」，避免反复刷题掩盖薄弱项
                     </p>
                   </div>
                 </div>

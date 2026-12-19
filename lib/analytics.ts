@@ -179,6 +179,8 @@ export type MistakeItem = {
   status: MistakeStatus;
   note: string;
   attemptId?: string;
+  /** Distinct attempt IDs where this question was answered wrong, preventing duplicate wrongCount increments. */
+  recordedAttemptIds?: string[];
   addedAt: number;
   lastWrongAt: number;
   lastReviewedAt?: number;
@@ -221,11 +223,55 @@ function questionCategoryOf(q: QuestionResult): QuestionCategory {
   );
 }
 
-function matchesScope(attempt: ExamAttempt, scope: CategoryScope): boolean {
-  const isRedoOrPractice = attempt.isPractice || attempt.isRedo;
-  if (scope === "formal") return !isRedoOrPractice;
-  if (scope === "redo") return isRedoOrPractice;
-  return true;
+function questionIdentityKey(attempt: ExamAttempt, questionNumber: number): string {
+  return `${attempt.paperId || attempt.title}::q${questionNumber}`;
+}
+
+export type StudyQualityMetrics = {
+  firstAttemptTotal: number;
+  firstAttemptCorrect: number;
+  firstAttemptAccuracy: number | null;
+  redoTotal: number;
+  redoCorrect: number;
+  redoAccuracy: number | null;
+  totalMistakes: number;
+  repeatedMistakes: number;
+  repeatErrorRate: number | null;
+  masteredMistakes: number;
+  mistakeMasteryRate: number | null;
+};
+
+/**
+ * Classifies every answered question across attempts into:
+ * - "formal": strictly the EARLIEST chronological formal mock attempt for each (paper, questionNumber)
+ * - "redo": any subsequent formal retake of the same (paper, questionNumber), plus all practice/redo attempts
+ */
+function partitionQuestionObservations(
+  attempts: ExamAttempt[],
+  sectionFilter: "all" | TestType = "all",
+): { category: QuestionCategory; correct: boolean; isFirstFormal: boolean }[] {
+  const sorted = attempts
+    .filter((a) => sectionFilter === "all" || a.type === sectionFilter)
+    .slice()
+    .sort((a, b) => a.finishedAt - b.finishedAt || a.startedAt - b.startedAt);
+
+  const seenFirstFormal = new Set<string>();
+  const observations: { category: QuestionCategory; correct: boolean; isFirstFormal: boolean }[] = [];
+
+  for (const attempt of sorted) {
+    const isFormalMock = !attempt.isPractice && !attempt.isRedo;
+    for (const q of attempt.questions) {
+      const category = questionCategoryOf(q);
+      const qKey = questionIdentityKey(attempt, q.n);
+      let isFirstFormal = false;
+      if (isFormalMock && !seenFirstFormal.has(qKey)) {
+        seenFirstFormal.add(qKey);
+        isFirstFormal = true;
+      }
+      observations.push({ category, correct: q.correct, isFirstFormal });
+    }
+  }
+  return observations;
 }
 
 export function computeCategoryStats(
@@ -235,16 +281,13 @@ export function computeCategoryStats(
 ): CategoryStat[] {
   const map = new Map<QuestionCategory, { total: number; correct: number }>();
 
-  for (const attempt of attempts) {
-    if (sectionFilter !== "all" && attempt.type !== sectionFilter) continue;
-    if (!matchesScope(attempt, scope)) continue;
-    for (const q of attempt.questions) {
-      const cat = questionCategoryOf(q);
-      const entry = map.get(cat) ?? { total: 0, correct: 0 };
-      entry.total += 1;
-      if (q.correct) entry.correct += 1;
-      map.set(cat, entry);
-    }
+  for (const obs of partitionQuestionObservations(attempts, sectionFilter)) {
+    if (scope === "formal" && !obs.isFirstFormal) continue;
+    if (scope === "redo" && obs.isFirstFormal) continue;
+    const entry = map.get(obs.category) ?? { total: 0, correct: 0 };
+    entry.total += 1;
+    if (obs.correct) entry.correct += 1;
+    map.set(obs.category, entry);
   }
 
   return [...map.entries()]
@@ -260,8 +303,8 @@ export function computeCategoryStats(
 }
 
 /**
- * Separates first-attempt (formal mock) accuracy from redo/practice accuracy so
- * repeated drills do not mask genuinely weak question types.
+ * Separates true first-attempt (earliest formal mock per paper+question) accuracy
+ * from retake/redo/practice accuracy so repeated mocks or drills never mask weak types.
  */
 export function computeCategoryComparison(
   attempts: ExamAttempt[],
@@ -272,26 +315,21 @@ export function computeCategoryComparison(
     { formalTotal: number; formalCorrect: number; redoTotal: number; redoCorrect: number }
   >();
 
-  for (const attempt of attempts) {
-    if (sectionFilter !== "all" && attempt.type !== sectionFilter) continue;
-    const isRedoOrPractice = attempt.isPractice || attempt.isRedo;
-    for (const q of attempt.questions) {
-      const cat = questionCategoryOf(q);
-      const entry = map.get(cat) ?? {
-        formalTotal: 0,
-        formalCorrect: 0,
-        redoTotal: 0,
-        redoCorrect: 0,
-      };
-      if (isRedoOrPractice) {
-        entry.redoTotal += 1;
-        if (q.correct) entry.redoCorrect += 1;
-      } else {
-        entry.formalTotal += 1;
-        if (q.correct) entry.formalCorrect += 1;
-      }
-      map.set(cat, entry);
+  for (const obs of partitionQuestionObservations(attempts, sectionFilter)) {
+    const entry = map.get(obs.category) ?? {
+      formalTotal: 0,
+      formalCorrect: 0,
+      redoTotal: 0,
+      redoCorrect: 0,
+    };
+    if (obs.isFirstFormal) {
+      entry.formalTotal += 1;
+      if (obs.correct) entry.formalCorrect += 1;
+    } else {
+      entry.redoTotal += 1;
+      if (obs.correct) entry.redoCorrect += 1;
     }
+    map.set(obs.category, entry);
   }
 
   return [...map.entries()]
@@ -318,7 +356,7 @@ export function computeCategoryComparison(
       };
     })
     .sort((a, b) => {
-      // Rank categories that have formal mock samples first, weakest first.
+      // Rank categories that have true first-attempt formal samples first, weakest first.
       const aHasFormal = a.formalAccuracy !== null;
       const bHasFormal = b.formalAccuracy !== null;
       if (aHasFormal !== bHasFormal) return aHasFormal ? -1 : 1;
@@ -326,6 +364,47 @@ export function computeCategoryComparison(
       const bAcc = b.formalAccuracy ?? b.accuracy;
       return aAcc - bAcc || b.formalWrong - a.formalWrong || b.wrong - a.wrong;
     });
+}
+
+export function computeStudyQualityMetrics(
+  attempts: ExamAttempt[],
+  mistakes: MistakeItem[],
+  sectionFilter: "all" | TestType = "all",
+): StudyQualityMetrics {
+  let firstAttemptTotal = 0;
+  let firstAttemptCorrect = 0;
+  let redoTotal = 0;
+  let redoCorrect = 0;
+
+  for (const obs of partitionQuestionObservations(attempts, sectionFilter)) {
+    if (obs.isFirstFormal) {
+      firstAttemptTotal += 1;
+      if (obs.correct) firstAttemptCorrect += 1;
+    } else {
+      redoTotal += 1;
+      if (obs.correct) redoCorrect += 1;
+    }
+  }
+
+  const scopedMistakes = mistakes.filter((m) => sectionFilter === "all" || m.type === sectionFilter);
+  const totalMistakes = scopedMistakes.length;
+  const repeatedMistakes = scopedMistakes.filter((m) => m.wrongCount >= 2).length;
+  const masteredMistakes = scopedMistakes.filter((m) => m.status === "mastered").length;
+
+  return {
+    firstAttemptTotal,
+    firstAttemptCorrect,
+    firstAttemptAccuracy:
+      firstAttemptTotal > 0 ? Math.round((firstAttemptCorrect / firstAttemptTotal) * 100) : null,
+    redoTotal,
+    redoCorrect,
+    redoAccuracy: redoTotal > 0 ? Math.round((redoCorrect / redoTotal) * 100) : null,
+    totalMistakes,
+    repeatedMistakes,
+    repeatErrorRate: totalMistakes > 0 ? Math.round((repeatedMistakes / totalMistakes) * 100) : null,
+    masteredMistakes,
+    mistakeMasteryRate: totalMistakes > 0 ? Math.round((masteredMistakes / totalMistakes) * 100) : null,
+  };
 }
 
 export type PartTimeStat = {

@@ -8,7 +8,7 @@ import { useCountdown, formatClock } from "@/lib/useTimer";
 import { candidate, clockLabel, instructions, partInstructions, listeningTime, timeAlert } from "@/lib/exam";
 import { useFullscreen } from "@/lib/useFullscreen";
 import { answeredSet, navEntries } from "@/lib/progress";
-import { exportLearningData, triggerBackupDownload } from "@/lib/persistence";
+import { buildEmergencyDraftBackup, triggerBackupDownload } from "@/lib/persistence";
 import { getCachedAudioSrc } from "@/lib/audioCache";
 import { GroupView } from "@/components/questions/GroupView";
 import { AudioRunner, VolumeControl } from "./AudioRunner";
@@ -45,7 +45,9 @@ function Exam({ session }: { session: Session }) {
   const recordPartTime = useTestStore((s) => s.recordPartTime);
   const syncRemainingTime = useTestStore((s) => s.syncRemainingTime);
   const storageError = useTestStore((s) => s.storageError);
+  const sessionConflict = useTestStore((s) => s.sessionConflict);
   const retrySaveSession = useTestStore((s) => s.retrySaveSession);
+  const forceTakeoverCloudSession = useTestStore((s) => s.forceTakeoverCloudSession);
   const dismissStorageError = useTestStore((s) => s.dismissStorageError);
   const { isFullscreen, supported, enter } = useFullscreen();
   const [dialog, setDialog] = useState<"help" | "finish" | "hide" | null>(null);
@@ -66,10 +68,11 @@ function Exam({ session }: { session: Session }) {
       )
     : time;
 
-  // Track time spent per part/passage and periodically checkpoint remaining time to IndexedDB.
+  // Track time spent per part/passage: save locally every 5s (zero network) and sync lightweight cloud state every 30s.
   useEffect(() => {
     let lastTick = Date.now();
-    let sincePersist = 0;
+    let sinceLocalPersist = 0;
+    let sinceCloudSync = 0;
 
     const tick = () => {
       const now = Date.now();
@@ -77,10 +80,15 @@ function Exam({ session }: { session: Session }) {
       lastTick = now;
       if (document.visibilityState === "visible" && delta > 0 && delta < 10_000) {
         recordPartTime(activePart, delta);
-        sincePersist += delta;
-        if (sincePersist >= 5000) {
-          sincePersist = 0;
-          syncRemainingTime(false);
+        sinceLocalPersist += delta;
+        sinceCloudSync += delta;
+        if (sinceCloudSync >= 30_000) {
+          sinceCloudSync = 0;
+          sinceLocalPersist = 0;
+          syncRemainingTime(false, true);
+        } else if (sinceLocalPersist >= 5000) {
+          sinceLocalPersist = 0;
+          syncRemainingTime(false, false);
         }
       }
     };
@@ -88,7 +96,7 @@ function Exam({ session }: { session: Session }) {
     const interval = window.setInterval(tick, 1000);
     const flush = () => {
       tick();
-      syncRemainingTime(true);
+      syncRemainingTime(true, true);
     };
     const onVisibility = () => {
       if (document.visibilityState === "hidden") {
@@ -235,6 +243,28 @@ function Exam({ session }: { session: Session }) {
         </div>
       </header>
 
+      {sessionConflict && (
+        <div className="audio-problem" role="alert">
+          <span>{sessionConflict}</span>
+          <button
+            type="button"
+            className="exam-action"
+            onClick={() => void forceTakeoverCloudSession()}
+          >
+            以当前设备覆盖云端
+          </button>
+          <button
+            type="button"
+            className="exam-tool"
+            onClick={() => {
+              triggerBackupDownload(buildEmergencyDraftBackup(session), "ielts-exam-draft");
+            }}
+          >
+            导出本地草稿
+          </button>
+        </div>
+      )}
+
       {storageError && (
         <div className="audio-problem" role="alert">
           <span>{storageError}</span>
@@ -248,12 +278,11 @@ function Exam({ session }: { session: Session }) {
           <button
             type="button"
             className="exam-action"
-            onClick={async () => {
-              const backup = await exportLearningData(session);
-              triggerBackupDownload(backup);
+            onClick={() => {
+              triggerBackupDownload(buildEmergencyDraftBackup(session), "ielts-exam-draft");
             }}
           >
-            导出进度
+            导出草稿
           </button>
           <button
             type="button"
