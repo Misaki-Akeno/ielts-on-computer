@@ -18,6 +18,7 @@ import { answeredSet } from "../lib/progress";
 import { score, withinLimit, type ResponseMap } from "../lib/scoring";
 import { clockLabel, listeningTime, partInstructions, timeAlert } from "../lib/exam";
 import { useTestStore, hydrateStore } from "../lib/store";
+import { expandRangeToWords, type TextRun } from "../lib/words";
 
 const json = (path: string) => JSON.parse(readFileSync(path, "utf8"));
 const demo = TestSchema.parse(json("public/samples/demo-reading.questions.json"));
@@ -173,6 +174,56 @@ test("annotations remain isolated across passages and question panes", () => {
     [1],
   );
   api.reset();
+});
+
+test("expandRangeToWords snaps partial selections to whole words without crossing runs", () => {
+  const toRuns = (...parts: string[]): TextRun[] => {
+    let start = 0;
+    return parts.map((text) => {
+      const run = { text, start, end: start + text.length };
+      start = run.end;
+      return run;
+    });
+  };
+  const slice = (runs: TextRun[], range: { start: number; end: number } | null) => {
+    if (!range) return null;
+    return runs
+      .map((r) => {
+        const s = Math.max(range.start, r.start) - r.start;
+        const e = Math.min(range.end, r.end) - r.start;
+        return e > s ? r.text.slice(s, e) : "";
+      })
+      .join("");
+  };
+
+  // Single run: partial middle, first letter, last letter, multi-word
+  const single = toRuns("The lighthouse keeper's work was exacting.");
+  assert.equal(slice(single, expandRangeToWords(single, 6, 10)), "lighthouse"); // "ghth"
+  assert.equal(slice(single, expandRangeToWords(single, 4, 5)), "lighthouse"); // "l"
+  assert.equal(slice(single, expandRangeToWords(single, 13, 14)), "lighthouse"); // "e"
+  assert.equal(slice(single, expandRangeToWords(single, 10, 18)), "lighthouse keeper's"); // "ouse kee"
+  assert.equal(slice(single, expandRangeToWords(single, 17, 20)), "keeper's"); // "epe"
+  assert.equal(slice(single, expandRangeToWords(single, 21, 23)), "keeper's"); // "'s"
+
+  // Accidental leading/trailing whitespace does not pull in neighboring words
+  assert.equal(slice(single, expandRangeToWords(single, 3, 8)), "lighthouse"); // " ligh"
+  assert.equal(slice(single, expandRangeToWords(single, 10, 15)), "lighthouse"); // "ouse "
+  assert.equal(expandRangeToWords(single, 3, 4), null); // " " only
+
+  // Punctuation adjacent to words
+  assert.equal(slice(single, expandRangeToWords(single, 35, 41)), "exacting"); // "acting" (no period)
+  assert.equal(slice(single, expandRangeToWords(single, 35, 42)), "exacting."); // "acting." (period explicitly selected)
+
+  // Separate DOM text runs (e.g. paragraph label "A" + paragraph text) must never merge into one word
+  const labeled = toRuns("A", "For centuries, towers stood.");
+  assert.equal(slice(labeled, expandRangeToWords(labeled, 1, 3)), "For"); // "Fo" must not include label "A"
+  assert.equal(slice(labeled, expandRangeToWords(labeled, 0, 1)), "A");
+
+  // Cross-run selection expands each boundary within its own run and trims whitespace-only boundary slices
+  const multi = toRuns("First ending ", " second starting");
+  assert.equal(slice(multi, expandRangeToWords(multi, 8, 17)), "ending  second"); // "ding " + " sec"
+  assert.equal(slice(multi, expandRangeToWords(multi, 12, 17)), "second"); // trailing space of run 0 + " sec"
+  assert.equal(slice(multi, expandRangeToWords(multi, 8, 14)), "ending"); // "ding " + leading space of run 1
 });
 
 test("audio resumes from checkpoint, finishes once and preserves the review deadline across refresh", () => {

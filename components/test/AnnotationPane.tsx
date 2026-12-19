@@ -2,13 +2,15 @@
 
 import { useEffect, useRef, useState } from "react";
 import { NO_HIGHLIGHTS, NO_NOTES, useTestStore } from "@/lib/store";
-import type { Annotation, Area } from "@/lib/words";
+import { expandRangeToWords, type Annotation, type Area, type TextRun } from "@/lib/words";
+
+type DomTextRun = TextRun & { node: Node };
 
 // Count only immutable exam text. Interactive controls and status labels
 // can change length as the candidate answers questions.
-function textRuns(root: HTMLElement) {
+function textRuns(root: HTMLElement): DomTextRun[] {
   const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
-  const runs = [];
+  const runs: DomTextRun[] = [];
   let start = 0;
   for (let node = walker.nextNode(); node; node = walker.nextNode()) {
     if (
@@ -17,11 +19,28 @@ function textRuns(root: HTMLElement) {
       )
     )
       continue;
-    const end = start + (node.textContent?.length ?? 0);
-    runs.push({ node, start, end });
+    const text = node.textContent ?? "";
+    const end = start + text.length;
+    runs.push({ node, text, start, end });
     start = end;
   }
   return runs;
+}
+
+function selectionRangeFor(runs: readonly DomTextRun[], start: number, end: number): Range | null {
+  const startRun = runs.find((r) => r.end > start);
+  let endRun: DomTextRun | undefined;
+  for (let i = runs.length - 1; i >= 0; i--) {
+    if (runs[i].start < end) {
+      endRun = runs[i];
+      break;
+    }
+  }
+  if (!startRun || !endRun) return null;
+  const range = new Range();
+  range.setStart(startRun.node, Math.max(start - startRun.start, 0));
+  range.setEnd(endRun.node, Math.min(end, endRun.end) - endRun.start);
+  return range;
 }
 
 function rangesFor(runs: ReturnType<typeof textRuns>, mark: Annotation) {
@@ -99,6 +118,17 @@ export function AnnotationPane({
     const included = selected ? runs.filter((r) => range.intersectsNode(r.node)) : [];
     const first = included[0],
       last = included.at(-1);
+    const rawStart =
+      first && range
+        ? first.start + (first.node === range.startContainer ? range.startOffset : 0)
+        : 0;
+    const rawEnd =
+      last && range
+        ? last.node === range.endContainer
+          ? last.start + range.endOffset
+          : last.end
+        : 0;
+    const snapped = first && last && range ? expandRangeToWords(runs, rawStart, rawEnd) : null;
     const hit = marks.find((a) =>
       rangesFor(runs, a).some((r) =>
         Array.from(r.getClientRects()).some(
@@ -106,24 +136,23 @@ export function AnnotationPane({
         ),
       ),
     );
-    if (!first && !hit && !marks.length) return;
-    const start =
-      first && range
-        ? first.start + (first.node === range.startContainer ? range.startOffset : 0)
-        : (hit?.start ?? 0);
-    const end =
-      last && range
-        ? last.node === range.endContainer
-          ? last.start + range.endOffset
-          : last.end
-        : (hit?.end ?? 0);
+    if (!snapped && !hit && !marks.length) return;
+    const start = snapped ? snapped.start : (hit?.start ?? 0);
+    const end = snapped ? snapped.end : (hit?.end ?? 0);
+    if (snapped && selection && (snapped.start !== rawStart || snapped.end !== rawEnd)) {
+      const snappedRange = selectionRangeFor(runs, snapped.start, snapped.end);
+      if (snappedRange) {
+        selection.removeAllRanges();
+        selection.addRange(snappedRange);
+      }
+    }
     e.preventDefault();
     setMenu({
       x: Math.min(e.clientX, window.innerWidth - 165),
       y: Math.max(4, Math.min(e.clientY, window.innerHeight - 210)),
       start,
       end,
-      selected: !!first && end > start,
+      selected: !!snapped,
     });
   }
 
