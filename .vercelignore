@@ -7,7 +7,6 @@ local-data
 samples_old
 public/local-library
 public/cambridge-*
-mcp
 tests
 docs
 scripts/import_cambridge20.py
