@@ -58,9 +58,13 @@ async function main() {
   if (previous < 0) catalog.courses.push(course);
   else catalog.courses[previous] = course;
   catalog.courses.sort((a, b) => {
-    const am = /^cambridge-(\d+)$/.exec(a.id);
-    const bm = /^cambridge-(\d+)$/.exec(b.id);
-    if (am && bm) return Number(bm[1]) - Number(am[1]);
+    const am = /^cambridge-(\d+)(-gt)?$/.exec(a.id);
+    const bm = /^cambridge-(\d+)(-gt)?$/.exec(b.id);
+    if (am && bm) {
+      const diff = Number(bm[1]) - Number(am[1]);
+      if (diff !== 0) return diff;
+      return (am[2] ? 1 : 0) - (bm[2] ? 1 : 0);
+    }
     if (am) return -1;
     if (bm) return 1;
     return a.title.localeCompare(b.title, "en", { numeric: true });

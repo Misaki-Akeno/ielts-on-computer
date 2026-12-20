@@ -1,5 +1,6 @@
 "use client";
 
+import { partDisplayLabel } from "@/lib/exam";
 import { groupQuestionNumbers, type Test } from "@/lib/schema";
 
 export type PracticeMode = "exam" | "question";
@@ -38,12 +39,12 @@ export function PracticeSettings({
                   }}
                   className="rounded-md px-2.5 py-1.5 text-sm font-medium text-muted hover:text-fg aria-pressed:bg-bg aria-pressed:text-fg aria-pressed:shadow-sm"
                 >
-                  {partLabel} {part.part}
+                  {partDisplayLabel(part, test.type)}
                 </button>
               ))}
             </div>
           )}
-          <div role="group" aria-label={partLabel + " " + activePart.part + " questions"} className="flex flex-wrap gap-1.5">
+          <div role="group" aria-label={partDisplayLabel(activePart, test.type) + " questions"} className="flex flex-wrap gap-1.5">
             {activePart.groups.flatMap(groupQuestionNumbers).map((n) => (
               <button
                 type="button"

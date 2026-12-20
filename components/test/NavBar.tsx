@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useRef } from "react";
 import type { Test } from "@/lib/schema";
 import { useTestStore, NO_RESPONSES, NO_FLAGS } from "@/lib/store";
+import { partNavLabel } from "@/lib/exam";
 import { answeredSet, navEntries } from "@/lib/progress";
 
 export function NavBar({ test, onGoTo }: { test: Test; onGoTo: (n: number, part: number) => void }) {
@@ -32,33 +33,36 @@ export function NavBar({ test, onGoTo }: { test: Test; onGoTo: (n: number, part:
         Review
       </label>
       <div className="number-strip">
-        {test.parts.map((part) => (
-          <div key={part.part} className="number-set" role="group" aria-label={"Part " + part.part}>
-            <strong>Part {part.part}</strong>
-            {entries
-              .filter((e) => e.part === part.part)
-              .map(({ n }) => {
-                const status =
-                  (answers.has(n) ? "answered" : "unanswered") +
-                  (flagged.includes(n) ? ", marked for review" : "");
-                return (
-                  <button
-                    type="button"
-                    key={n}
-                    onClick={() => onGoTo(n, part.part)}
-                    title={`Part ${part.part}, question ${n} · ${status}`}
-                    ref={activeQuestion === n ? current : undefined}
-                    aria-label={`Question ${n}, ${status}`}
-                    aria-current={activeQuestion === n ? "step" : undefined}
-                    data-answered={answers.has(n)}
-                    data-review={flagged.includes(n)}
-                  >
-                    {n}
-                  </button>
-                );
-              })}
-          </div>
-        ))}
+        {test.parts.map((part) => {
+          const navLabel = partNavLabel(part);
+          return (
+            <div key={part.part} className="number-set" role="group" aria-label={part.heading ?? navLabel}>
+              <strong>{navLabel}</strong>
+              {entries
+                .filter((e) => e.part === part.part)
+                .map(({ n }) => {
+                  const status =
+                    (answers.has(n) ? "answered" : "unanswered") +
+                    (flagged.includes(n) ? ", marked for review" : "");
+                  return (
+                    <button
+                      type="button"
+                      key={n}
+                      onClick={() => onGoTo(n, part.part)}
+                      title={`${part.heading ?? navLabel}, question ${n} · ${status}`}
+                      ref={activeQuestion === n ? current : undefined}
+                      aria-label={`Question ${n}, ${status}`}
+                      aria-current={activeQuestion === n ? "step" : undefined}
+                      data-answered={answers.has(n)}
+                      data-review={flagged.includes(n)}
+                    >
+                      {n}
+                    </button>
+                  );
+                })}
+            </div>
+          );
+        })}
       </div>
       <div className="step-buttons">
         {[-1, 1].map((delta) => (

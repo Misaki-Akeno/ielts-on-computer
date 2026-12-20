@@ -12,6 +12,7 @@ import {
   type MistakeItem,
 } from "@/lib/analytics";
 import { formatBand, isStandardLength } from "@/lib/bandTables";
+import { partDisplayLabel } from "@/lib/exam";
 import {
   buildEmergencyDraftBackup,
   deleteMistake,
@@ -389,7 +390,17 @@ export function ResultsScreen() {
       )}
 
       <section className={"mt-6 grid gap-4 " + (practice ? "sm:grid-cols-2 sm:max-w-lg" : "sm:grid-cols-3")}>
-        {!practice && <Tile label="Estimated band" value={formatBand(report.band)} big />}
+        {!practice && (
+          <Tile
+            label={
+              session.test.type === "reading" && session.test.module === "general"
+                ? "Estimated band (GT)"
+                : "Estimated band"
+            }
+            value={formatBand(report.band)}
+            big
+          />
+        )}
         <Tile label={practice ? "Correct answers" : "Raw score"} value={report.raw + " / " + report.total} big />
         <Tile label="Incorrect" value={String(wrong)} big />
       </section>
@@ -407,11 +418,13 @@ export function ResultsScreen() {
           <ul className="mt-3 space-y-2">
             {report.parts.map((p) => {
               const partSecs = Math.round((session.partTimeMs?.[p.part] ?? 0) / 1000);
+              const partDef = session.test.parts.find((item) => item.part === p.part);
+              const label = partDef
+                ? partDisplayLabel(partDef, session.test.type)
+                : `${partLabel} ${p.part}`;
               return (
                 <li key={p.part} className="flex items-center gap-3 text-sm">
-                  <span className="w-24 shrink-0 font-medium">
-                    {partLabel} {p.part}
-                  </span>
+                  <span className="w-32 shrink-0 font-medium">{label}</span>
                   <span className="h-2 flex-1 overflow-hidden rounded bg-[var(--bg-panel)]">
                     <span
                       className="block h-full rounded"

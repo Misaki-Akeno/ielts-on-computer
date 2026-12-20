@@ -169,12 +169,13 @@ export function score(test: Test, key: AnswerKey, responses: ResponseMap): Score
         const candidates = accepted(key.answers[String(n)]);
         const { hit, lenient } = matches(given, candidates);
         const limit = group.type === "gap" ? group.limit : undefined;
+        const numberWordRe =
+          /\b(?:zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred|thousand)(?:[- ](?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred|thousand|and))*\b/gi;
         const numberSpelling =
           /NUMBER/i.test(limit ?? "") &&
-          candidates.some((c) => /^\d+(?:[.,:]\d+)*$/.test(c)) &&
-          /^(?:(?:zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|\w+teen|\w+ty|hundred|thousand|and)[ -]?)+$/i.test(
-            normalise(given),
-          );
+          candidates.some((c) => /\b\d+(?:[.,:]\d+)*\b/.test(c)) &&
+          numberWordRe.test(normalise(given)) &&
+          withinLimit(normalise(given).replace(numberWordRe, "1"), limit);
         const formattedCode =
           /NUMBER/i.test(limit ?? "") &&
           (/^(?:\d[\d\s-]{5,}\d)$/.test(normalise(given)) ||
@@ -212,7 +213,7 @@ export function score(test: Test, key: AnswerKey, responses: ResponseMap): Score
   return {
     raw,
     total,
-    band: toBand(raw, total, test.type),
+    band: toBand(raw, total, test.type, test.module),
     questions,
     parts: [...byPart.values()].sort((a, b) => a.part - b.part),
   };

@@ -65,7 +65,11 @@ function terms(text: string) {
 
 // Retrieval uses only the prompt and passage. Even the ranking cannot leak the key.
 function candidates(passage: Passage, text: string) {
-  const rows = paragraphs(passage).map((p) => ({ p, tokens: terms(p.text), weight: 0 }));
+  const rows = paragraphs(passage).map((p) => ({
+    p,
+    tokens: terms([p.heading, p.text].filter(Boolean).join(" ")),
+    weight: 0,
+  }));
   for (const t of terms(text)) {
     const hits = rows.filter((r) => r.tokens.has(t));
     for (const r of hits) r.weight += Math.log((rows.length + 1) / hits.length);

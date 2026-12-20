@@ -10,6 +10,9 @@ import { z } from "zod";
 export const TEST_TYPES = ["listening", "reading"] as const;
 export type TestType = (typeof TEST_TYPES)[number];
 
+export const TEST_MODULES = ["academic", "general"] as const;
+export type TestModule = (typeof TEST_MODULES)[number];
+
 /** A block of rendered content that may contain `{{n}}` gap placeholders. */
 const BodySchema = z.discriminatedUnion("kind", [
   z.object({
@@ -122,7 +125,16 @@ export type GroupType = Group["type"];
 const PassageSchema = z.object({
   title: z.string(),
   subtitle: z.string().optional(),
-  paragraphs: z.array(z.object({ label: z.string().optional(), text: z.string() })).min(1),
+  paragraphs: z
+    .array(
+      z.object({
+        label: z.string().optional(),
+        /** Optional bold subheading for General Training notices, reviews, or sections. */
+        heading: z.string().optional(),
+        text: z.string(),
+      }),
+    )
+    .min(1),
 });
 export type Passage = z.infer<typeof PassageSchema>;
 
@@ -139,6 +151,8 @@ export type Part = z.infer<typeof PartSchema>;
 export const TestSchema = z.object({
   formatVersion: z.literal(1),
   type: z.enum(TEST_TYPES),
+  /** Optional IELTS module ("academic" default, or "general" for General Training). */
+  module: z.enum(TEST_MODULES).optional(),
   title: z.string().min(1),
   /** Reading deadline or fallback listening duration before metadata loads. */
   durationSeconds: z.number().int().min(10).max(14400),

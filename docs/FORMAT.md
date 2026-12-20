@@ -25,6 +25,7 @@ Copy whichever is closer to what you're transcribing and edit it.
 {
   "formatVersion": 1,
   "type": "listening",              // "listening" | "reading"
+  "module": "academic",             // optional: "academic" (default) | "general" (General Training)
   "title": "Demo Listening — Format Template",
   "durationSeconds": 2040,          // reading deadline in seconds, nominal duration for listening
   "instructions": "…",              // optional — shown before the test and in Help
@@ -64,12 +65,13 @@ recording before the transfer instructions. The exam clock follows actual playba
   "subtitle": "For three centuries a scattered profession kept the coastlines lit.",
   "paragraphs": [
     { "text": "The job of the lighthouse keeper was, for most of its history…" },
-    { "label": "A", "text": "The job of the lighthouse keeper was…" }   // label only for A–F passages
+    { "heading": "How to claim", "text": "You'll need an MA1 claim form…" },      // optional subheading (common in GT)
+    { "label": "A", "heading": "Esy Rice Cooker", "text": "This has a 1.8 litre pot…" }
   ]
 }
 ```
 
-Include `label` only when the questions refer to paragraphs by letter (matching headings). Highlighting and notes work across the whole passage, including across paragraph boundaries.
+Include `label` only when the questions refer to paragraphs or items by letter (matching headings / GT reviews). Include `heading` when a paragraph or lettered item has a bold subheading (see [General Training Import SOP](./GT_IMPORT_SOP.md)). Highlighting and notes work across the whole passage, including across paragraph boundaries.
 
 ---
 
@@ -257,7 +259,7 @@ A missing answer or a key with no valid option blocks the start of a test.
 
 ## Band scores
 
-Raw score converts to an estimated band using approximate tables — the Listening table for `"type": "listening"`, the Academic Reading table for `"type": "reading"`. If a file has some number of questions other than 40, the raw score is scaled to 40 first and the results page says so.
+Raw score converts to an estimated band using approximate tables — the Listening table for `"type": "listening"`, the Academic Reading table for `"type": "reading"` (default), and the General Training Reading table when `"type": "reading"` and `"module": "general"`. If a file has some number of questions other than 40, the raw score is scaled to 40 first and the results page says so.
 
 ---
 

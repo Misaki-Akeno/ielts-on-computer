@@ -31,6 +31,25 @@ export function partInstructions(test: Test, part: Test["parts"][number]) {
   };
 }
 
+/** Compact label for the bottom navigation strip (e.g. "S1-1" for GT sections, "Part 1" otherwise). */
+export function partNavLabel(part: Test["parts"][number]) {
+  const heading = part.heading?.trim();
+  if (heading) {
+    const sub = /^Section\s+(\d+)\s*·\s*Text\s+(\d+)$/i.exec(heading);
+    if (sub) return `S${sub[1]}-${sub[2]}`;
+    const sec = /^Section\s+(\d+)$/i.exec(heading);
+    if (sec) return `S${sec[1]}`;
+  }
+  return `Part ${part.part}`;
+}
+
+/** Full display label for setup tabs, review switcher, and results breakdown. */
+export function partDisplayLabel(part: Test["parts"][number], type: Test["type"]) {
+  const heading = part.heading?.trim();
+  if (heading && /^Section\s+\d+/i.test(heading)) return heading;
+  return `${type === "reading" ? "Passage" : "Part"} ${part.part}`;
+}
+
 export function clockLabel(seconds: number) {
   const value = seconds <= 60 ? seconds : Math.ceil(seconds / 60);
   const unit = seconds <= 60 ? "second" : "minute";

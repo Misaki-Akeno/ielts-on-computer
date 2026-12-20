@@ -1,9 +1,9 @@
-import type { TestType } from "./schema";
+import type { TestModule, TestType } from "./schema";
 
 /**
  * Indicative raw-score → band conversion tables (out of 40).
  * Listening is the same for Academic and General Training;
- * the Reading table here is the Academic one.
+ * Reading uses Academic by default and General Training when module === "general".
  */
 type BandRow = { min: number; band: number };
 
@@ -41,13 +41,40 @@ const ACADEMIC_READING: BandRow[] = [
   { min: 4, band: 2.5 },
 ];
 
+const GENERAL_READING: BandRow[] = [
+  { min: 40, band: 9.0 },
+  { min: 39, band: 8.5 },
+  { min: 37, band: 8.0 },
+  { min: 36, band: 7.5 },
+  { min: 34, band: 7.0 },
+  { min: 32, band: 6.5 },
+  { min: 30, band: 6.0 },
+  { min: 27, band: 5.5 },
+  { min: 23, band: 5.0 },
+  { min: 19, band: 4.5 },
+  { min: 15, band: 4.0 },
+  { min: 12, band: 3.5 },
+  { min: 9, band: 3.0 },
+  { min: 6, band: 2.5 },
+];
+
 /**
  * Converts a raw score to a band. The tables are defined for a 40-question
  * test; when a practice file has a different question count the raw score is
  * scaled to 40 first so the band stays meaningful.
  */
-export function toBand(raw: number, total: number, type: TestType): number {
-  const table = type === "listening" ? LISTENING : ACADEMIC_READING;
+export function toBand(
+  raw: number,
+  total: number,
+  type: TestType,
+  module: TestModule = "academic",
+): number {
+  const table =
+    type === "listening"
+      ? LISTENING
+      : module === "general"
+        ? GENERAL_READING
+        : ACADEMIC_READING;
   const scaled = total === 40 ? raw : Math.round((raw / Math.max(total, 1)) * 40);
   for (const row of table) {
     if (scaled >= row.min) return row.band;

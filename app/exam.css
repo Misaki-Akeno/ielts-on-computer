@@ -287,11 +287,17 @@ html[data-contrast="bw"] .exam {
   overflow-wrap: anywhere;
 }
 .passage-body header,
-.passage-body > p {
+.passage-body > p,
+.passage-body .passage-para {
   margin-bottom: 1.85em;
 }
-.passage-body > p {
+.passage-body > p,
+.passage-body .passage-para p {
   white-space: pre-line;
+}
+.passage-body .passage-para h3 {
+  font-weight: 700;
+  margin-bottom: 0.45em;
 }
 .question-group + .question-group {
   margin-top: 3em;

@@ -4,6 +4,8 @@ import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { GroupView } from "../components/questions/GroupView";
+import { Passage } from "../components/test/Passage";
+import { toBand } from "../lib/bandTables";
 import {
   AnswerKeySchema,
   TestSchema,
@@ -16,7 +18,7 @@ import {
 import { findQuestion, practiceAnswerKey, selectPracticeQuestion } from "../lib/practice";
 import { answeredSet } from "../lib/progress";
 import { score, withinLimit, type ResponseMap } from "../lib/scoring";
-import { clockLabel, listeningTime, partInstructions, timeAlert } from "../lib/exam";
+import { clockLabel, listeningTime, partDisplayLabel, partInstructions, partNavLabel, timeAlert } from "../lib/exam";
 import { useTestStore, hydrateStore } from "../lib/store";
 import { expandRangeToWords, type TextRun } from "../lib/words";
 
@@ -322,4 +324,37 @@ test("inline gaps keep their numbering inside the input and show the paper's wor
     assert.ok(html.includes(`placeholder="${n}"`));
     assert.ok(html.includes(`aria-label="Answer for question ${n}"`));
   }
+});
+
+test("General Training reading band table, section labels, and passage headings", () => {
+  // Academic Reading 30/40 = 7.0, General Training Reading 30/40 = 6.0; 34/40 = 7.0; 40/40 = 9.0
+  assert.equal(toBand(30, 40, "reading", "academic"), 7.0);
+  assert.equal(toBand(30, 40, "reading", "general"), 6.0);
+  assert.equal(toBand(34, 40, "reading", "general"), 7.0);
+  assert.equal(toBand(39, 40, "reading", "general"), 8.5);
+  assert.equal(toBand(40, 40, "reading", "general"), 9.0);
+  // Listening band table is identical across Academic and General Training
+  assert.equal(toBand(30, 40, "listening", "general"), 7.0);
+
+  const gtPart = { ...demo.parts[0], part: 2, heading: "Section 1 · Text 2" };
+  const s3Part = { ...demo.parts[0], part: 5, heading: "Section 3" };
+  assert.equal(partNavLabel(gtPart), "S1-2");
+  assert.equal(partNavLabel(s3Part), "S3");
+  assert.equal(partDisplayLabel(gtPart, "reading"), "Section 1 · Text 2");
+  assert.equal(partDisplayLabel({ ...demo.parts[0], heading: "Reading Passage 1" }, "reading"), "Passage 1");
+
+  const html = renderToStaticMarkup(
+    createElement(Passage, {
+      passage: {
+        title: "Rice cookers",
+        subtitle: "What's the best rice cooker for you?",
+        paragraphs: [
+          { label: "A", heading: "Esy Rice Cooker", text: "Compact glass lid." },
+          { heading: "How to claim", text: "Fill in the form." },
+        ],
+      },
+    }),
+  );
+  assert.match(html, /Esy Rice Cooker/);
+  assert.match(html, /<h3>How to claim<\/h3>/);
 });

@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { categoryLabel } from "@/lib/analytics";
+import { partDisplayLabel } from "@/lib/exam";
 import type { QuestionResult, ScoreReport } from "@/lib/scoring";
 import { useTestStore, type Session } from "@/lib/store";
 import { GroupView } from "@/components/questions/GroupView";
@@ -113,7 +114,7 @@ export function ExamReviewPane({
                   : undefined
               }
             >
-              {reading ? `Passage ${p.part}` : `Part ${p.part}`}
+              {partDisplayLabel(p, test.type)}
             </button>
           ))}
         </div>
