@@ -9,7 +9,7 @@ import {
   getCachedAudioSrc,
   preloadAudioTrack,
   subscribeAudioCache,
-  type TrackCacheEntry,
+  type TrackStatus,
 } from "@/lib/audioCache";
 import { partDisplayLabel } from "@/lib/exam";
 import { practiceAnswerKey, selectPracticePart, tracksForPart } from "@/lib/practice";
@@ -239,9 +239,9 @@ function PartCard({
   const timeSec = Math.round((partTimeMs?.[part.part] ?? 0) / 1000);
   const partTracks = test.type === "listening" ? (tracksForPart(test, part.part) ?? []) : [];
   const trackUrl = partTracks[0]?.url;
-  const cacheEntry = useSyncExternalStore<TrackCacheEntry | null>(
+  const cacheStatus = useSyncExternalStore<TrackStatus | null>(
     subscribeAudioCache,
-    () => (trackUrl ? getAudioCacheEntry(trackUrl) : null),
+    () => (trackUrl ? getAudioCacheEntry(trackUrl).status : null),
     () => null,
   );
 
@@ -290,9 +290,9 @@ function PartCard({
               {test.type === "listening" && trackUrl && (
                 <>
                   {" · "}
-                  {cacheEntry?.status === "ready"
+                  {cacheStatus === "ready"
                     ? "音频已缓存就绪"
-                    : cacheEntry?.status === "failed"
+                    : cacheStatus === "failed"
                       ? "音频预加载失败（进入后仍可播放）"
                       : "音频准备中…"}
                 </>

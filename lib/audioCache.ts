@@ -14,6 +14,7 @@ export type TrackCacheEntry = {
 
 const AUDIO_CACHE_NAME = "ielts-audio-cache-v1";
 const entries = new Map<string, TrackCacheEntry>();
+const idleEntries = new Map<string, TrackCacheEntry>();
 const warmElements = new Map<string, HTMLAudioElement>();
 const inflight = new Map<string, Promise<TrackCacheEntry>>();
 const listeners = new Set<() => void>();
@@ -30,15 +31,20 @@ export function subscribeAudioCache(fn: () => void): () => void {
 }
 
 export function getAudioCacheEntry(url: string): TrackCacheEntry {
-  return (
-    entries.get(url) ?? {
+  const existing = entries.get(url);
+  if (existing) return existing;
+  let idle = idleEntries.get(url);
+  if (!idle) {
+    idle = Object.freeze({
       url,
       status: "idle",
       progress: 0,
       duration: 0,
       cachedMode: null,
-    }
-  );
+    });
+    idleEntries.set(url, idle);
+  }
+  return idle;
 }
 
 /** Returns the cached local Blob URL when available, otherwise the original URL. */

@@ -18,6 +18,7 @@ import {
   type Test,
 } from "../lib/schema";
 import { findQuestion, practiceAnswerKey, selectPracticePart, selectPracticeQuestion } from "../lib/practice";
+import { getAudioCacheEntry } from "../lib/audioCache";
 import { answeredSet } from "../lib/progress";
 import { score, withinLimit, type ResponseMap } from "../lib/scoring";
 import { clockLabel, listeningTime, partDisplayLabel, partInstructions, partNavLabel, timeAlert } from "../lib/exam";
@@ -496,4 +497,10 @@ test("single-part mode combines all parts into one complete test result and supp
   assert.equal(st.phase, "idle");
   assert.equal(st.session, null);
   assert.equal(st.report, null);
+
+  // 3) Audio cache idle snapshot must be referentially stable for useSyncExternalStore (prevents React #185)
+  assert.equal(
+    Object.is(getAudioCacheEntry("/a/uncached.mp3"), getAudioCacheEntry("/a/uncached.mp3")),
+    true,
+  );
 });
