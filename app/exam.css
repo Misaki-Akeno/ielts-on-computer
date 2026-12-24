@@ -299,6 +299,67 @@ html[data-contrast="bw"] .exam {
   font-weight: 700;
   margin-bottom: 0.45em;
 }
+.transcript-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 0.75em;
+  padding-bottom: 0.75em;
+  border-bottom: 1px solid var(--border);
+  margin-bottom: 1.15em !important;
+}
+.transcript-hint {
+  margin-top: 0.25em;
+  font-size: 0.82em;
+  color: var(--muted);
+}
+.transcript-embedded {
+  font-size: 0.92rem;
+  line-height: 1.65;
+}
+.transcript-embedded h2 {
+  font-size: 1rem;
+  font-weight: 700;
+}
+.transcript-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.85em;
+}
+.transcript-turn {
+  display: flex;
+  flex-direction: column;
+  gap: 0.2em;
+  padding: 0.45em 0.65em;
+  border-radius: 4px;
+  border-left: 3px solid var(--border);
+  transition: filter 120ms ease, background-color 120ms ease;
+}
+.transcript-turn:hover {
+  border-left-color: var(--accent);
+}
+.transcript-speaker {
+  font-size: 0.78em;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--accent);
+}
+.transcript-text {
+  margin: 0;
+  white-space: pre-line;
+}
+.transcript-blurred {
+  cursor: pointer;
+  user-select: none;
+}
+.transcript-blurred .transcript-text {
+  filter: blur(5.5px);
+}
+.transcript-blurred:hover .transcript-text {
+  filter: blur(3.5px);
+}
 .question-group + .question-group {
   margin-top: 3em;
 }

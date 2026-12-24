@@ -53,6 +53,10 @@ recording before the transfer instructions. The exam clock follows actual playba
   "heading": "Part 1",                       // optional
   "instructions": "Listen and answer questions 1–10.",   // optional, shown in the box at the top
   "passage": { … },                          // reading only — required for reading
+  "transcript": [                            // listening only — optional, shown only in post-exam review
+    { "speaker": "OFFICER", "text": "Good morning. What can I do for you?" },
+    { "text": "Monologue paragraph without a speaker label." }
+  ],
   "groups": [ … ]
 }
 ```

@@ -2,7 +2,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { CallToolResult, ImageContent } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
 import { TEST_TYPES } from "../lib/schema";
-import { paragraphs, question, questionIndex, review } from "./analysis";
+import { paragraphs, question, questionIndex, review, transcriptAsPassage } from "./analysis";
 import { loadPaper, papers, RequestError } from "./library";
 import {
   getAttemptTool,
@@ -125,16 +125,19 @@ export function createIeltsMcpServer(): McpServer {
     "get_passage",
     {
       description:
-        "Read a passage with 1-based paragraph numbers and original labels. Omit numbers to check the full passage. No answer key.",
+        "Read a reading passage or listening audioscript with 1-based paragraph numbers and speaker/section labels. Omit numbers to check the full text. No answer key.",
       inputSchema: { paperId, part, numbers: z.array(z.number().int().positive()).min(1).max(100).optional() },
       annotations,
     },
     ({ paperId, part, numbers }) =>
       run(async () => {
         const { test } = await loadPaper(paperId);
-        const passage = test.parts.find((p) => p.part === part)?.passage;
+        const foundPart = test.parts.find((p) => p.part === part);
+        const passage =
+          foundPart?.passage ??
+          (foundPart?.transcript ? transcriptAsPassage(foundPart.part, foundPart.transcript) : undefined);
         if (!passage)
-          throw new RequestError("No reading passage for this part. Listening papers have no transcripts.");
+          throw new RequestError("No reading passage or listening transcript is available for this part.");
         const rows = paragraphs(passage);
         if (numbers?.some((i) => i > rows.length))
           throw new RequestError("Invalid paragraph number. Paragraph count: " + rows.length);

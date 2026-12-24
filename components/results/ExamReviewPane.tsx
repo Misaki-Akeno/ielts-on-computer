@@ -12,6 +12,7 @@ import { OptionsMenu } from "@/components/test/OptionsMenu";
 import { Passage } from "@/components/test/Passage";
 import { SplitPane } from "@/components/test/SplitPane";
 import { ReviewAudioPlayer } from "./ReviewAudioPlayer";
+import { TranscriptPane } from "./TranscriptPane";
 
 export function ExamReviewPane({
   session,
@@ -32,10 +33,12 @@ export function ExamReviewPane({
 }) {
   const navigate = useTestStore((s) => s.navigate);
   const [note, setNote] = useState<string | null>(null);
+  const [showTranscript, setShowTranscript] = useState(true);
 
   const { test, activePart } = session;
   const reading = test.type === "reading";
   const part = test.parts.find((p) => p.part === activePart) ?? test.parts[0];
+  const hasTranscript = !reading && Boolean(part.transcript && part.transcript.length > 0);
   const currentResult = report.questions.find((q) => q.n === selectedQuestion) ?? report.questions[0];
   const wrongQuestions = report.questions.filter((q) => !q.correct);
 
@@ -120,6 +123,20 @@ export function ExamReviewPane({
         </div>
 
         <div className="exam-tools">
+          {hasTranscript && (
+            <button
+              type="button"
+              className="exam-tool"
+              onClick={() => setShowTranscript((v) => !v)}
+              style={
+                showTranscript
+                  ? { background: "var(--selected)", color: "var(--selected-ink)", borderColor: "var(--selected)" }
+                  : undefined
+              }
+            >
+              {showTranscript ? "隐藏原文" : "显示原文"}
+            </button>
+          )}
           <NotesButton
             onClick={() =>
               setNote(
@@ -200,6 +217,20 @@ export function ExamReviewPane({
               </AnnotationPane>
             }
             right={questionsNode}
+          />
+        ) : hasTranscript && showTranscript && part.transcript ? (
+          <SplitPane
+            left={
+              <AnnotationPane key={part.part} area="passage" part={part.part} onNote={setNote}>
+                <TranscriptPane
+                  key={part.part}
+                  part={part.part}
+                  heading={partDisplayLabel(part, test.type)}
+                  entries={part.transcript}
+                />
+              </AnnotationPane>
+            }
+            right={<div className="listening-pane">{questionsNode}</div>}
           />
         ) : (
           <div className="listening-pane">{questionsNode}</div>

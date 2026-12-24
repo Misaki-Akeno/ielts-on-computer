@@ -78,7 +78,12 @@ test("MCP negotiates over stdio from another workspace, exposes 10 read-only too
       });
       const content = out.content as { type: string; text: string }[];
       const info = JSON.parse(content[0].text);
-      assert.equal(info.transcriptAvailable, false);
+      const hasTranscript = Boolean(part.transcript?.length);
+      assert.equal(info.transcriptAvailable, hasTranscript);
+      if (hasTranscript) {
+        const script = await call("get_passage", { paperId: entry.paperId, part: part.part });
+        assert.equal(script.paragraphs.length, part.transcript!.length);
+      }
       if (entry.paperId.startsWith("cambridge-20/")) {
         assert.match(info.audio, /\.mp3$/);
         assert.equal(content[1].type, "image");

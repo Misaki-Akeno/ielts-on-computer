@@ -4,7 +4,9 @@ import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { GroupView } from "../components/questions/GroupView";
+import { TranscriptPane } from "../components/results/TranscriptPane";
 import { Passage } from "../components/test/Passage";
+import { transcriptAsPassage } from "../mcp/analysis";
 import { toBand } from "../lib/bandTables";
 import {
   AnswerKeySchema,
@@ -357,4 +359,34 @@ test("General Training reading band table, section labels, and passage headings"
   );
   assert.match(html, /Esy Rice Cooker/);
   assert.match(html, /<h3>How to claim<\/h3>/);
+});
+
+test("listening transcript schema, TranscriptPane rendering, and MCP passage adapter", () => {
+  const listening = TestSchema.parse({
+    ...json("public/samples/demo-listening.questions.json"),
+    parts: [
+      {
+        ...json("public/samples/demo-listening.questions.json").parts[0],
+        transcript: [
+          { speaker: "OFFICER", text: "Good morning. What can I do for you?" },
+          { speaker: "LOUISE", text: "I want to report a theft." },
+          { text: "Monologue segment with no speaker label." },
+        ],
+      },
+    ],
+  });
+  const entries = listening.parts[0].transcript!;
+  assert.equal(entries.length, 3);
+  const html = renderToStaticMarkup(
+    createElement(TranscriptPane, { part: 1, heading: "Part 1", entries }),
+  );
+  assert.match(html, /Part 1 · 听力原文/);
+  assert.match(html, /OFFICER/);
+  assert.match(html, /I want to report a theft\./);
+  assert.match(html, /盲听遮罩/);
+
+  const adapted = transcriptAsPassage(1, entries);
+  assert.equal(adapted.title, "Part 1 Audioscript");
+  assert.equal(adapted.paragraphs[0].label, "OFFICER");
+  assert.equal(adapted.paragraphs[2].label, undefined);
 });

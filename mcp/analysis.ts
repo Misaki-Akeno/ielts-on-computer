@@ -1,5 +1,5 @@
 import { findQuestion, selectPracticeQuestion, tracksForPart } from "../lib/practice";
-import { groupQuestionNumbers, type Group, type Passage, type Test } from "../lib/schema";
+import { groupQuestionNumbers, type Group, type Passage, type Test, type TranscriptEntry } from "../lib/schema";
 import { score, withinLimit, type ResponseMap } from "../lib/scoring";
 import { loadPaper, RequestError } from "./library";
 
@@ -43,6 +43,16 @@ export function questionIndex(test: Test, part?: number, type?: string, query?: 
 
 export function paragraphs(passage: Passage) {
   return passage.paragraphs.map((p, i) => ({ paragraph: i + 1, ...p }));
+}
+
+export function transcriptAsPassage(part: number, transcript: TranscriptEntry[]): Passage {
+  return {
+    title: `Part ${part} Audioscript`,
+    paragraphs: transcript.map((entry) => ({
+      ...(entry.speaker ? { label: entry.speaker } : {}),
+      text: entry.text,
+    })),
+  };
 }
 
 function terms(text: string) {
@@ -89,6 +99,7 @@ export async function question(paperId: string, n: number, reveal: boolean, incl
   const group = selectPracticeQuestion(paper.test, n)!.parts[0].groups[0];
   const key = reveal ? await paper.key() : undefined;
   const passage = part.passage;
+  const transcriptPassage = part.transcript ? transcriptAsPassage(part.part, part.transcript) : undefined;
   const track = tracksForPart(paper.test, part.part)?.[0];
   const diagram = group.image && includeImage ? await paper.asset(group.image.src, "image") : undefined;
   const data = {
@@ -107,9 +118,14 @@ export async function question(paperId: string, n: number, reveal: boolean, incl
     }),
     ...(paper.test.type === "listening" && {
       audio: track ? ((await paper.asset(track.url, "audio"))?.path ?? null) : null,
-      transcriptAvailable: false,
-      evidenceNote:
-        "Use the recording for verification. The answer key alone cannot establish what was said.",
+      transcriptAvailable: Boolean(transcriptPassage),
+      ...(transcriptPassage && {
+        paragraphCount: transcriptPassage.paragraphs.length,
+        keywordMatches: candidates(transcriptPassage, prompt(group, n)),
+      }),
+      evidenceNote: transcriptPassage
+        ? "These are lexical matches from the listening transcript. Check get_passage for full context and paraphrases."
+        : "Use the recording for verification. The answer key alone cannot establish what was said.",
     }),
     diagramPath: diagram?.path,
   };

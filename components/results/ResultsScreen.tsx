@@ -25,6 +25,7 @@ import type { QuestionResult } from "@/lib/scoring";
 import { NO_AUDIO, useTestStore } from "@/lib/store";
 import { ExamReviewPane } from "./ExamReviewPane";
 import { ReviewAudioPlayer } from "./ReviewAudioPlayer";
+import { TranscriptPane } from "./TranscriptPane";
 import { ReviewCopy } from "./ReviewCopy";
 
 type Filter = "all" | "wrong";
@@ -100,6 +101,8 @@ export function ResultsScreen() {
   const reset = useTestStore((s) => s.reset);
   const [filter, setFilter] = useState<Filter>("all");
   const [reviewQuestion, setReviewQuestion] = useState<number | null>(null);
+  const [reviewAudioPart, setReviewAudioPart] = useState<number>(1);
+  const [showAudioTranscript, setShowAudioTranscript] = useState(false);
   const [mistakeMap, setMistakeMap] = useState<Map<string, MistakeItem>>(new Map());
   const [statusNotice, setStatusNotice] = useState<string | null>(null);
 
@@ -449,19 +452,61 @@ export function ResultsScreen() {
         </section>
       )}
 
-      {audio.length > 0 && (
-        <section className="mt-6">
-          <h2 className="mb-2 font-semibold">听力精听复盘（支持分 Part 切换、倍速、A-B 区间循环）</h2>
-          <ReviewAudioPlayer tracks={audio} />
-        </section>
-      )}
+      {audio.length > 0 && (() => {
+        const activeAudioPart =
+          session.test.parts.find((p) => p.part === reviewAudioPart) ?? session.test.parts[0];
+        const partTranscript = activeAudioPart?.transcript;
+        const anyTranscript = session.test.parts.some((p) => (p.transcript?.length ?? 0) > 0);
+        return (
+          <section className="mt-6">
+            <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+              <h2 className="font-semibold">
+                听力精听复盘（支持分 Part 切换、倍速、A-B 区间循环{anyTranscript ? "与原文对照" : ""}）
+              </h2>
+              {partTranscript && partTranscript.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setShowAudioTranscript((v) => !v)}
+                  className="no-print rounded border border-[var(--border-strong)] px-3 py-1 text-xs font-semibold hover:border-[var(--accent)]"
+                >
+                  {showAudioTranscript
+                    ? `收起 Part ${activeAudioPart.part} 原文`
+                    : `展开 Part ${activeAudioPart.part} 听力原文`}
+                </button>
+              )}
+            </div>
+            <ReviewAudioPlayer
+              tracks={audio}
+              activePart={activeAudioPart?.part}
+              onPartChange={setReviewAudioPart}
+            />
+            {showAudioTranscript && partTranscript && partTranscript.length > 0 && (
+              <div className="no-print mt-3 max-h-[28rem] overflow-y-auto rounded-xl border border-edge bg-bg p-4 shadow-sm">
+                <TranscriptPane
+                  key={activeAudioPart.part}
+                  part={activeAudioPart.part}
+                  heading={partDisplayLabel(activeAudioPart, session.test.type)}
+                  entries={partTranscript}
+                  embedded
+                />
+              </div>
+            )}
+          </section>
+        );
+      })()}
 
       <section className="mt-8">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <h2 className="text-lg font-bold">Answer review</h2>
             <p className="text-xs text-[var(--muted)]">
-              点击任意题号或“查看原题”即可进入{type === "reading" ? "左右分栏（保留高亮与笔记）" : "带倍速/循环音频的原题"}复盘视图
+              点击任意题号或“查看原题”即可进入
+              {type === "reading"
+                ? "左右分栏（保留高亮与笔记）"
+                : session.test.parts.some((p) => (p.transcript?.length ?? 0) > 0)
+                  ? "左右分栏（听力原文 + 原题 + 倍速/循环音频）"
+                  : "带倍速/循环音频的原题"}
+              复盘视图
             </p>
           </div>
           <div className="no-print flex flex-wrap items-center gap-2">

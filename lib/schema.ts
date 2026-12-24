@@ -138,12 +138,21 @@ const PassageSchema = z.object({
 });
 export type Passage = z.infer<typeof PassageSchema>;
 
+const TranscriptEntrySchema = z.object({
+  /** Optional speaker label for dialogues (e.g. "OFFICER", "LOUISE"). */
+  speaker: z.string().trim().min(1).optional(),
+  text: z.string().min(1),
+});
+export type TranscriptEntry = z.infer<typeof TranscriptEntrySchema>;
+
 const PartSchema = z.object({
   part: z.number().int().min(1),
   heading: z.string().optional(),
   instructions: z.string().optional(),
   /** Reading only. */
   passage: PassageSchema.optional(),
+  /** Listening only — shown on the review page for intensive listening, never during the exam. */
+  transcript: z.array(TranscriptEntrySchema).min(1).optional(),
   groups: z.array(GroupSchema).min(1),
 });
 export type Part = z.infer<typeof PartSchema>;
