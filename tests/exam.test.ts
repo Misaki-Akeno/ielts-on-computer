@@ -17,7 +17,7 @@ import {
   validateTestInternals,
   type Test,
 } from "../lib/schema";
-import { findQuestion, practiceAnswerKey, selectPracticeQuestion } from "../lib/practice";
+import { findQuestion, practiceAnswerKey, selectPracticePart, selectPracticeQuestion } from "../lib/practice";
 import { answeredSet } from "../lib/progress";
 import { score, withinLimit, type ResponseMap } from "../lib/scoring";
 import { clockLabel, listeningTime, partDisplayLabel, partInstructions, partNavLabel, timeAlert } from "../lib/exam";
@@ -389,4 +389,111 @@ test("listening transcript schema, TranscriptPane rendering, and MCP passage ada
   assert.equal(adapted.title, "Part 1 Audioscript");
   assert.equal(adapted.paragraphs[0].label, "OFFICER");
   assert.equal(adapted.paragraphs[2].label, undefined);
+});
+
+test("single-part mode combines all parts into one complete test result and supports abandoning partway", () => {
+  const fourPartTest: Test = {
+    formatVersion: 1,
+    type: "listening",
+    title: "Mock 4-Part Listening",
+    durationSeconds: 1800,
+    audio: [
+      { part: 1, url: "/a/p1.mp3" },
+      { part: 2, url: "/a/p2.mp3" },
+      { part: 3, url: "/a/p3.mp3" },
+      { part: 4, url: "/a/p4.mp3" },
+    ],
+    parts: [1, 2, 3, 4].map((p) => ({
+      part: p,
+      heading: `Part ${p}`,
+      groups: [
+        {
+          type: "gap" as const,
+          questions: [
+            { n: (p - 1) * 2 + 1, prompt: `Q${(p - 1) * 2 + 1}` },
+            { n: (p - 1) * 2 + 2, prompt: `Q${(p - 1) * 2 + 2}` },
+          ],
+        },
+      ],
+    })),
+  };
+  const fourPartKey = AnswerKeySchema.parse({
+    formatVersion: 1,
+    answers: {
+      "1": "alpha",
+      "2": "beta",
+      "3": "gamma",
+      "4": "delta",
+      "5": "epsilon",
+      "6": "zeta",
+      "7": "eta",
+      "8": "theta",
+    },
+  });
+
+  // selectPracticePart isolates just that part and its audio track
+  const part2View = selectPracticePart(fourPartTest, 2)!;
+  assert.deepEqual(testQuestionNumbers(part2View), [3, 4]);
+  assert.deepEqual(part2View.audio, [{ part: 2, url: "/a/p2.mp3" }]);
+
+  // 1) Start in single-part mode on Part 2 (non-sequential order supported)
+  const store = useTestStore.getState();
+  store.reset();
+  store.startPartTest(fourPartTest, fourPartKey, 2, "/setup/listening", 0.8, "mock/test-1");
+  let st = useTestStore.getState();
+  assert.equal(st.phase, "running");
+  assert.equal(st.session?.activePart, 2);
+  assert.equal(st.session?.activeQuestion, 3);
+  assert.equal(st.session?.practice, undefined);
+  assert.deepEqual(st.session?.partSession?.completedParts, []);
+  assert.equal(st.session?.partSession?.stage, "working");
+
+  // Answer Part 2 and complete -> enters checkpoint hub
+  useTestStore.getState().answer(3, "gamma");
+  useTestStore.getState().answer(4, "wrong");
+  assert.equal(useTestStore.getState().completeCurrentPart(), "checkpoint");
+  st = useTestStore.getState();
+  assert.equal(st.phase, "running");
+  assert.deepEqual(st.session?.partSession?.completedParts, [2]);
+  assert.equal(st.session?.partSession?.stage, "hub");
+  assert.equal(st.session?.partSession?.lastCompletedPart, 2);
+
+  // Completed Part 2 is locked against further edits and cannot be reopened
+  assert.equal(useTestStore.getState().selectPartToWork(2), false);
+  useTestStore.getState().answer(4, "delta");
+  assert.equal(useTestStore.getState().session?.responses[4], "wrong");
+
+  // Complete remaining parts (1, 3, 4) -> final part combines into ONE complete result
+  assert.equal(useTestStore.getState().selectPartToWork(1), true);
+  useTestStore.getState().answer(1, "alpha");
+  useTestStore.getState().answer(2, "beta");
+  assert.equal(useTestStore.getState().completeCurrentPart(), "checkpoint");
+
+  assert.equal(useTestStore.getState().selectPartToWork(3), true);
+  useTestStore.getState().answer(5, "epsilon");
+  useTestStore.getState().answer(6, "zeta");
+  assert.equal(useTestStore.getState().completeCurrentPart(), "checkpoint");
+
+  assert.equal(useTestStore.getState().selectPartToWork(4), true);
+  useTestStore.getState().answer(7, "eta");
+  useTestStore.getState().answer(8, "theta");
+  assert.equal(useTestStore.getState().completeCurrentPart(), "combined");
+
+  st = useTestStore.getState();
+  assert.equal(st.phase, "finished");
+  assert.equal(st.session?.practice, undefined);
+  assert.equal(st.report?.total, 8);
+  assert.equal(st.report?.raw, 7);
+  assert.equal(st.report?.parts.length, 4);
+
+  // 2) Start another single-part test, finish Part 1, then abandon partway through
+  useTestStore.getState().startPartTest(fourPartTest, fourPartKey, 1, "/setup/listening", 0.8, "mock/test-2");
+  useTestStore.getState().answer(1, "alpha");
+  assert.equal(useTestStore.getState().completeCurrentPart(), "checkpoint");
+  assert.equal(useTestStore.getState().phase, "running");
+  useTestStore.getState().reset();
+  st = useTestStore.getState();
+  assert.equal(st.phase, "idle");
+  assert.equal(st.session, null);
+  assert.equal(st.report, null);
 });

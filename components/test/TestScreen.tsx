@@ -8,6 +8,7 @@ import { useCountdown, formatClock } from "@/lib/useTimer";
 import { candidate, clockLabel, instructions, partInstructions, listeningTime, timeAlert } from "@/lib/exam";
 import { useFullscreen } from "@/lib/useFullscreen";
 import { answeredSet, navEntries } from "@/lib/progress";
+import { selectPracticePart } from "@/lib/practice";
 import { buildEmergencyDraftBackup, triggerBackupDownload } from "@/lib/persistence";
 import { getCachedAudioSrc } from "@/lib/audioCache";
 import { GroupView } from "@/components/questions/GroupView";
@@ -16,6 +17,7 @@ import { Modal } from "./Modal";
 import { NavBar } from "./NavBar";
 import { NotesPanel, NotesButton } from "./NotesPanel";
 import { OptionsMenu } from "./OptionsMenu";
+import { PartSessionHub } from "./PartSessionHub";
 import { Passage } from "./Passage";
 import { SplitPane } from "./SplitPane";
 import { AnnotationPane } from "./AnnotationPane";
@@ -34,13 +36,20 @@ export function TestScreen() {
   }, [hydrated, phase, router, session, resumeSavedSession]);
 
   if (!session || phase !== "running" || session.paused) return null;
+  if (session.partSession?.stage === "hub") {
+    return <PartSessionHub session={session} />;
+  }
   return <Exam session={session} />;
 }
 
 function Exam({ session }: { session: Session }) {
-  const { test, practice, activePart, activeQuestion, audioPart, volume, responses, endsAt } = session;
+  const router = useRouter();
+  const { test, practice, partSession, activePart, activeQuestion, audioPart, volume, responses, endsAt } = session;
   const navigate = useTestStore((s) => s.navigate);
   const submit = useTestStore((s) => s.submit);
+  const completeCurrentPart = useTestStore((s) => s.completeCurrentPart);
+  const openPartHub = useTestStore((s) => s.openPartHub);
+  const reset = useTestStore((s) => s.reset);
   const setVolume = useTestStore((s) => s.setVolume);
   const recordPartTime = useTestStore((s) => s.recordPartTime);
   const syncRemainingTime = useTestStore((s) => s.syncRemainingTime);
@@ -50,15 +59,23 @@ function Exam({ session }: { session: Session }) {
   const forceTakeoverCloudSession = useTestStore((s) => s.forceTakeoverCloudSession);
   const dismissStorageError = useTestStore((s) => s.dismissStorageError);
   const { isFullscreen, supported, enter } = useFullscreen();
-  const [dialog, setDialog] = useState<"help" | "finish" | "hide" | null>(null);
+  const [dialog, setDialog] = useState<"help" | "finish" | "complete-part" | "abandon" | "hide" | null>(null);
   const [note, setNote] = useState<string | null>(null);
   const part = test.parts.find((p) => p.part === activePart) ?? test.parts[0];
   const reading = test.type === "reading";
   const isRedo = practice?.mode === "redo";
+  const isSinglePart = Boolean(partSession);
   const isMultiQuestionPractice = Boolean(practice && (isRedo || test.parts.length > 1));
-  const playing = !practice && !reading && audioPart > 0;
-  const entries = useMemo(() => navEntries(test), [test]);
-  const unanswered = entries.length - answeredSet(test, responses).size;
+  const playing = !practice && !isSinglePart && !reading && audioPart > 0;
+  const viewTest = useMemo(
+    () => (isSinglePart ? (selectPracticePart(test, activePart) ?? test) : test),
+    [isSinglePart, test, activePart],
+  );
+  const entries = useMemo(() => navEntries(viewTest), [viewTest]);
+  const unanswered = entries.length - answeredSet(viewTest, responses).size;
+  const completedPartsCount = partSession?.completedParts.length ?? 0;
+  const totalPartsCount = test.parts.length;
+  const isLastRemainingPart = isSinglePart && completedPartsCount + 1 >= totalPartsCount;
   const time = useCountdown(endsAt, () => submit("time"));
   const remaining = playing
     ? listeningTime(
@@ -152,7 +169,7 @@ function Exam({ session }: { session: Session }) {
   const currentNote = session.notes.find((item) => item.part === activePart && item.id === note);
 
   const practiceTracks =
-    practice && !reading
+    (practice || isSinglePart) && !reading
       ? (test.audio?.length === 1
           ? test.audio
           : test.audio?.filter((track) => track.part === activePart)) ?? []
@@ -165,9 +182,13 @@ function Exam({ session }: { session: Session }) {
 ::highlight(passage-note),::highlight(questions-note) { text-decoration:underline 2px var(--note-underline) }`}</style>
       <header className="exam-header">
         <div className="exam-identity">
-          {practice ? (
+          {isSinglePart ? (
+            <button type="button" className="exam-tool" onClick={() => openPartHub()}>
+              ‹ 分 Part 进度 ({completedPartsCount}/{totalPartsCount})
+            </button>
+          ) : practice ? (
             <Link href={practice.returnTo}>
-              {isRedo ? "‹ 返回成绩复盘" : "‹ Choose another question"}
+              {isRedo ? "‹ 返回成绩复盘" : "‹ 返回"}
             </Link>
           ) : (
             <span title={test.title}>
@@ -179,7 +200,19 @@ function Exam({ session }: { session: Session }) {
             </span>
           )}
         </div>
-        {practice ? (
+        {isSinglePart ? (
+          <button
+            type="button"
+            className="exam-action"
+            onClick={() =>
+              unanswered > 0 ? setDialog("complete-part") : completeCurrentPart()
+            }
+          >
+            {isLastRemainingPart
+              ? `完成并合成完整成绩 (${entries.length - unanswered}/${entries.length})`
+              : `完成本 Part (${entries.length - unanswered}/${entries.length}) →`}
+          </button>
+        ) : practice ? (
           <button
             className="exam-action"
             disabled={!isRedo && unanswered > 0}
@@ -226,7 +259,12 @@ function Exam({ session }: { session: Session }) {
           />
 
           <OptionsMenu />
-          {!practice && (
+          {isSinglePart && (
+            <button type="button" className="exam-tool" onClick={() => setDialog("abandon")}>
+              放弃测试
+            </button>
+          )}
+          {!practice && !isSinglePart && (
             <>
               <button className="exam-tool" onClick={() => setDialog("help")}>
                 Help{" "}
@@ -297,7 +335,7 @@ function Exam({ session }: { session: Session }) {
       {(!practice || isMultiQuestionPractice) && (
         <div className="part-banner">
           <h1>
-            {isRedo ? `错题重做 · ` : ""}
+            {isRedo ? `错题重做 · ` : isSinglePart ? `分 Part 模式 (${completedPartsCount + 1}/${totalPartsCount}) · ` : ""}
             {part.heading && !/^Reading Passage \d+$/i.test(part.heading)
               ? part.heading
               : "Part " + activePart}
@@ -315,7 +353,7 @@ function Exam({ session }: { session: Session }) {
         </div>
       )}
 
-      {practice && !reading && practiceTracks.length > 0 && (
+      {(practice || isSinglePart) && !reading && practiceTracks.length > 0 && (
         <section className="practice-audio">
           {practiceTracks.map((track) => (
             <audio
@@ -346,7 +384,9 @@ function Exam({ session }: { session: Session }) {
         <NotesPanel openId={currentNote?.id ?? null} onClose={() => setNote(null)} onSelect={setNote} />
       </div>
 
-      {(!practice || isMultiQuestionPractice) && <NavBar test={test} onGoTo={goTo} />}
+      {(!practice || isMultiQuestionPractice || isSinglePart) && (
+        <NavBar test={viewTest} onGoTo={goTo} />
+      )}
       {dialog === "help" && (
         <Modal
           title="Help"
@@ -404,6 +444,62 @@ function Exam({ session }: { session: Session }) {
             ? `${unanswered} of ${entries.length} questions unanswered.`
             : "All questions answered."}{" "}
           You cannot change your answers after submitting.
+        </Modal>
+      )}
+      {dialog === "complete-part" && (
+        <Modal
+          title={isLastRemainingPart ? "完成本 Part 并合成完整成绩？" : "完成本 Part？"}
+          onClose={() => setDialog(null)}
+          footer={
+            <>
+              <button type="button" className="exam-tool" onClick={() => setDialog(null)}>
+                继续作答
+              </button>
+              <button
+                type="button"
+                className="exam-action"
+                onClick={() => {
+                  setDialog(null);
+                  completeCurrentPart();
+                }}
+              >
+                {isLastRemainingPart ? "确认并合成完整成绩" : "确认完成本 Part"}
+              </button>
+            </>
+          }
+        >
+          本 Part 还有 <strong>{unanswered}</strong> / {entries.length} 题未作答。
+          {isLastRemainingPart
+            ? "确认后将锁定本 Part 并把全部 Part 合并生成 1 份完整测试成绩。"
+            : "确认后将锁定本 Part 的答案，并进入分 Part 进度总览。"}
+        </Modal>
+      )}
+      {dialog === "abandon" && partSession && (
+        <Modal
+          title="放弃本次分 Part 测试？"
+          onClose={() => setDialog(null)}
+          footer={
+            <>
+              <button type="button" className="exam-tool" onClick={() => setDialog(null)}>
+                继续保留进度
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const returnTo = partSession.returnTo || `/setup/${test.type}`;
+                  setDialog(null);
+                  reset();
+                  router.replace(returnTo);
+                }}
+                className="rounded bg-[var(--incorrect)] px-4 py-2 text-sm font-semibold text-white"
+              >
+                确认放弃
+              </button>
+            </>
+          }
+        >
+          当前已完成 <strong>{completedPartsCount}</strong> / {totalPartsCount} 个{" "}
+          {reading ? "Passage" : "Part"}。放弃后，本次测试的所有作答、高亮与笔记将被清空，不会计入学习记录。
         </Modal>
       )}
       {dialog === "hide" && <HiddenScreen onResume={() => setDialog(null)} />}

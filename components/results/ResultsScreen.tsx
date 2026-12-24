@@ -276,9 +276,11 @@ export function ResultsScreen() {
           </h1>
           {!practice && (
             <p className="mt-1 text-sm text-[var(--muted)]">
-              {endedBy === "time"
-                ? "Time expired and the test was submitted automatically."
-                : "Submitted early."}
+              {session.partSession
+                ? `由 ${session.test.parts.length} 个 ${session.test.type === "reading" ? "Passage" : "Part"} 分段完成并合并生成完整成绩。`
+                : endedBy === "time"
+                  ? "Time expired and the test was submitted automatically."
+                  : "Submitted early."}
               {submitting
                 ? " · 正在同步成绩到 Neon…"
                 : submitError || pendingSubmission

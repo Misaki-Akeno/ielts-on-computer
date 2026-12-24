@@ -51,6 +51,20 @@ export function selectPracticeQuestion(test: Test, n: number): Test | undefined 
 }
 
 /**
+ * Extracts a single Part / Passage view of a full test, preserving all its
+ * question groups, passage, transcript, and matching audio track(s).
+ */
+export function selectPracticePart(test: Test, partNumber: number): Test | undefined {
+  const part = test.parts.find((p) => p.part === partNumber);
+  if (!part) return undefined;
+  return {
+    ...test,
+    parts: [part],
+    audio: tracksForPart(test, part.part),
+  };
+}
+
+/**
  * Builds an untimed subset test containing only the requested question numbers
  * (e.g. all wrong questions from a completed mock exam), preserving original
  * passages, groups, and part recordings.

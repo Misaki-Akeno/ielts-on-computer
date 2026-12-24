@@ -26,6 +26,20 @@ export type TextSize = "regular" | "large" | "xlarge";
 
 export type Phase = "idle" | "running" | "finished";
 
+export type PartSessionState = {
+  /** Parts already completed & locked in this multi-part test session (sorted ascending, unique). */
+  completedParts: number[];
+  /**
+   * "working": currently answering `session.activePart` (showing only that part).
+   * "hub": between parts — showing progress, immediate review for completed parts, and next-part picker.
+   */
+  stage: "working" | "hub";
+  /** Most recently completed part number (highlighted on the hub screen). */
+  lastCompletedPart?: number;
+  /** Route to return to if the learner exits or abandons the part-by-part test. */
+  returnTo: string;
+};
+
 export type Session = {
   paperId?: string;
   /** Fixed attempt ID generated at start() for idempotent submit and version-guarded autosave. */
@@ -46,6 +60,8 @@ export type Session = {
   updatedAt?: number;
   /** Accumulated active time (ms) spent on each part/passage. */
   partTimeMs?: Record<number, number>;
+  /** Present when taking a full test one part at a time so all parts combine into ONE complete attempt. */
+  partSession?: PartSessionState;
   practice?: {
     returnTo: string;
     mode?: "question" | "redo";
@@ -100,6 +116,17 @@ type State = {
     volume?: number,
     paperId?: string,
   ) => void;
+  startPartTest: (
+    test: Test,
+    key: AnswerKey,
+    partNumber: number,
+    returnTo: string,
+    volume?: number,
+    paperId?: string,
+  ) => void;
+  selectPartToWork: (partNumber: number) => boolean;
+  completeCurrentPart: () => "combined" | "checkpoint" | "noop";
+  openPartHub: () => void;
   answer: (n: number, value: string | string[] | undefined) => void;
   toggleFlag: (n: number) => void;
   navigate: (part: number, question?: number) => void;
@@ -192,12 +219,33 @@ function loadPendingSubmitSync(): ExamAttempt | null {
 function normaliseSession(parsed: Session): Session {
   const next: Session = { ...parsed };
   next.position ??= 0;
-  if (!next.durations && next.test.type === "listening" && next.audioPart > 0 && !next.practice) {
+  if (
+    !next.durations &&
+    next.test.type === "listening" &&
+    next.audioPart > 0 &&
+    !next.practice &&
+    !next.partSession
+  ) {
     next.endsAt = null;
     const tracks = next.test.audio ?? [];
     next.durations = tracks.map(() => Math.max(0, next.test.durationSeconds - 120) / tracks.length);
   }
   next.durations ??= [];
+  if (next.partSession) {
+    const validParts = new Set(next.test.parts.map((p) => p.part));
+    const completedParts = Array.from(
+      new Set((next.partSession.completedParts ?? []).filter((p) => validParts.has(p))),
+    ).sort((a, b) => a - b);
+    next.partSession = {
+      completedParts,
+      stage: next.partSession.stage === "hub" ? "hub" : "working",
+      lastCompletedPart:
+        next.partSession.lastCompletedPart && validParts.has(next.partSession.lastCompletedPart)
+          ? next.partSession.lastCompletedPart
+          : undefined,
+      returnTo: next.partSession.returnTo || `/setup/${next.test.type}`,
+    };
+  }
   const activePartObj = next.test.parts.find((p) => p.part === next.activePart) ?? next.test.parts[0];
   next.activePart = activePartObj?.part ?? 1;
   next.activeQuestion ??= activePartObj ? groupQuestionNumbers(activePartObj.groups[0])[0] : 1;
@@ -582,12 +630,156 @@ export const useTestStore = create<State>((set, get) => ({
     });
   },
 
+  startPartTest: (test, key, partNumber, returnTo, volume = 0.8, paperId) => {
+    cancelAllAutosaves();
+    cloudPausedDueToConflict = false;
+    const now = Date.now();
+    const attemptId = generateAttemptId(now);
+    const targetPart = test.parts.find((p) => p.part === partNumber) ?? test.parts[0];
+    const firstQ = groupQuestionNumbers(targetPart.groups[0])[0];
+    const session: Session = {
+      paperId,
+      attemptId,
+      version: 1,
+      test,
+      key,
+      endsAt: null,
+      remainingMs: null,
+      startedAt: now,
+      updatedAt: now,
+      partTimeMs: {},
+      partSession: {
+        completedParts: [],
+        stage: "working",
+        returnTo,
+      },
+      responses: {},
+      flagged: [],
+      highlights: [],
+      notes: [],
+      activePart: targetPart.part,
+      audioPart: -1,
+      volume,
+      activeQuestion: firstQ,
+      durations: [],
+      position: 0,
+    };
+    saveSession(session, { immediateLocal: true, immediateCloud: true, forceReplace: true });
+    set({
+      phase: "running",
+      session,
+      report: null,
+      endedBy: null,
+      storageError: null,
+      sessionConflict: null,
+      lastSavedAt: now,
+    });
+  },
+
+  selectPartToWork: (partNumber) => {
+    const { session, phase } = get();
+    if (!session || phase !== "running" || !session.partSession) return false;
+    const targetPart = session.test.parts.find((p) => p.part === partNumber);
+    if (!targetPart) return false;
+    if (session.partSession.completedParts.includes(partNumber)) return false;
+    const firstQ = groupQuestionNumbers(targetPart.groups[0])[0];
+    set((state) =>
+      withSession(
+        state,
+        (s) => ({
+          ...s,
+          activePart: partNumber,
+          activeQuestion: firstQ,
+          partSession: s.partSession
+            ? {
+                ...s.partSession,
+                stage: "working",
+              }
+            : undefined,
+        }),
+        { immediateCloud: true },
+      ),
+    );
+    return true;
+  },
+
+  completeCurrentPart: () => {
+    const { session, phase } = get();
+    if (!session || phase !== "running" || !session.partSession) return "noop";
+    if (session.partSession.stage !== "working") return "noop";
+    const completedParts = Array.from(
+      new Set([...session.partSession.completedParts, session.activePart]),
+    ).sort((a, b) => a - b);
+    const allDone = session.test.parts.every((p) => completedParts.includes(p.part));
+
+    if (allDone) {
+      set((state) =>
+        withSession(state, (s) => ({
+          ...s,
+          partSession: s.partSession
+            ? {
+                ...s.partSession,
+                completedParts,
+                stage: "hub",
+                lastCompletedPart: s.activePart,
+              }
+            : undefined,
+        })),
+      );
+      get().submit("manual");
+      return "combined";
+    }
+
+    set((state) =>
+      withSession(
+        state,
+        (s) => ({
+          ...s,
+          partSession: s.partSession
+            ? {
+                ...s.partSession,
+                completedParts,
+                stage: "hub",
+                lastCompletedPart: s.activePart,
+              }
+            : undefined,
+        }),
+        { immediateCloud: true },
+      ),
+    );
+    return "checkpoint";
+  },
+
+  openPartHub: () => {
+    set((state) => {
+      if (!state.session?.partSession || state.phase !== "running") return {};
+      return withSession(
+        state,
+        (s) => ({
+          ...s,
+          partSession: s.partSession ? { ...s.partSession, stage: "hub" } : undefined,
+        }),
+        { immediateCloud: true },
+      );
+    });
+  },
+
   answer: (n, value) =>
     set((state) =>
-      withSession(state, (s) => ({
-        ...s,
-        responses: { ...s.responses, [n]: value },
-      })),
+      withSession(state, (s) => {
+        if (s.partSession) {
+          const owner = s.test.parts.find((p) =>
+            p.groups.some((g) => groupQuestionNumbers(g).includes(n)),
+          );
+          if (owner && s.partSession.completedParts.includes(owner.part)) {
+            return s;
+          }
+        }
+        return {
+          ...s,
+          responses: { ...s.responses, [n]: value },
+        };
+      }),
     ),
 
   toggleFlag: (n) =>

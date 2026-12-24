@@ -57,7 +57,11 @@ export function HomeDashboard() {
   const totalCount = hasUnfinished ? navEntries(session.test).length : 0;
 
   let remainingLabel = "不限时练习";
-  if (hasUnfinished && !session.practice) {
+  if (hasUnfinished && session.partSession) {
+    const done = session.partSession.completedParts.length;
+    const total = session.test.parts.length;
+    remainingLabel = `已完成 ${done}/${total} 个 ${session.test.type === "reading" ? "Passage" : "Part"} · 全部完成后合成完整成绩`;
+  } else if (hasUnfinished && !session.practice) {
     if (session.test.type === "listening" && session.audioPart > 0) {
       const idx = session.test.audio?.findIndex((t) => t.part === session.audioPart) ?? 0;
       const secs = listeningTime(session.durations, Math.max(0, idx), session.position);
@@ -159,7 +163,13 @@ export function HomeDashboard() {
             <div className="min-w-0 space-y-1.5">
               <div className="flex flex-wrap items-center gap-2">
                 <span className="rounded-full bg-accent/10 px-2.5 py-0.5 text-xs font-semibold text-accent">
-                  未完成的{session.practice?.mode === "redo" ? "错题重做" : session.practice ? "单题练习" : "模考"}
+                  {session.partSession
+                    ? `分 Part 进行中 (${session.partSession.completedParts.length}/${session.test.parts.length})`
+                    : session.practice?.mode === "redo"
+                      ? "未完成的错题重做"
+                      : session.practice
+                        ? "未完成的练习"
+                        : "未完成的模考"}
                 </span>
                 <span className="text-xs uppercase tracking-wide text-muted">
                   {session.test.type === "reading" ? "Reading" : "Listening"}
@@ -214,7 +224,7 @@ export function HomeDashboard() {
                 }}
                 className="rounded-lg bg-accent px-5 py-2 text-sm font-semibold text-accent-fg transition-opacity hover:opacity-90"
               >
-                继续上次考试 →
+                {session.partSession ? "继续分 Part 测试 →" : "继续上次考试 →"}
               </button>
             </div>
           </div>

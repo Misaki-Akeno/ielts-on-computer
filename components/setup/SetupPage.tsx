@@ -8,9 +8,9 @@ import {
   subscribeAudioCache,
   type TrackCacheEntry,
 } from "@/lib/audioCache";
-import { listeningTime } from "@/lib/exam";
+import { listeningTime, partDisplayLabel } from "@/lib/exam";
 import { loadCatalog, loadLibraryTest, type Course } from "@/lib/library";
-import { findQuestion, practiceAnswerKey, selectPracticeQuestion, tracksForPart } from "@/lib/practice";
+import { practiceAnswerKey, selectPracticePart, tracksForPart } from "@/lib/practice";
 import { answeredSet, navEntries } from "@/lib/progress";
 import {
   groupQuestionNumbers,
@@ -23,11 +23,12 @@ import {
   type TestType,
   type ValidationIssue,
 } from "@/lib/schema";
+import { score } from "@/lib/scoring";
 import { NO_AUDIO, useTestStore } from "@/lib/store";
 import { useFullscreen } from "@/lib/useFullscreen";
 import { formatClock, formatDuration } from "@/lib/useTimer";
 import { ExamBriefing } from "./ExamBriefing";
-import { PracticeSettings, type PracticeMode } from "./PracticeSettings";
+import { PracticeSettings, type PartProgressMap, type PracticeMode } from "./PracticeSettings";
 import { StartLayout } from "./StartLayout";
 
 type Catalog = { courses: Course[]; error?: string };
@@ -42,6 +43,10 @@ type LoadedTest = {
 export function SetupPage({ type }: { type: TestType }) {
   const router = useRouter();
   const start = useTestStore((state) => state.start);
+  const startPartTest = useTestStore((state) => state.startPartTest);
+  const selectPartToWork = useTestStore((state) => state.selectPartToWork);
+  const openPartHub = useTestStore((state) => state.openPartHub);
+  const reset = useTestStore((state) => state.reset);
   const existingPhase = useTestStore((state) => state.phase);
   const existingSession = useTestStore((state) => state.session);
   const resumeSavedSession = useTestStore((state) => state.resumeSavedSession);
@@ -51,23 +56,25 @@ export function SetupPage({ type }: { type: TestType }) {
   const [courseId, setCourseId] = useState<string | null>(null);
   const [testId, setTestId] = useState<string | null>(null);
   const [mode, setMode] = useState<PracticeMode>("exam");
-  const [question, setQuestion] = useState<number | null>(null);
+  const [partChoice, setPartChoice] = useState<number | null>(null);
   const { enter } = useFullscreen();
   const [briefing, setBriefing] = useState(false);
   const [starting, setStarting] = useState(false);
-  const [confirmOverwrite, setConfirmOverwrite] = useState<"exam" | "question" | null>(null);
+  const [confirmOverwrite, setConfirmOverwrite] = useState<PracticeMode | null>(null);
+  const [confirmAbandonSamePaper, setConfirmAbandonSamePaper] = useState(false);
 
   useEffect(() => {
     const controller = new AbortController();
     const params = new URLSearchParams(window.location.search);
-    const selectedQuestion = Number(params.get("question"));
+    const requestedPart = Number(params.get("part"));
+    const requestedMode = params.get("mode");
     loadCatalog(controller.signal)
       .then((courses) => {
         if (controller.signal.aborted) return;
         setCourseId(params.get("course"));
         setTestId(params.get("test"));
-        setMode(params.get("mode") === "question" ? "question" : "exam");
-        if (Number.isInteger(selectedQuestion) && selectedQuestion > 0) setQuestion(selectedQuestion);
+        setMode(requestedMode === "part" || requestedMode === "question" ? "part" : "exam");
+        if (Number.isInteger(requestedPart) && requestedPart > 0) setPartChoice(requestedPart);
         setCatalog({ courses });
       })
       .catch((error: Error) => {
@@ -122,15 +129,57 @@ export function SetupPage({ type }: { type: TestType }) {
     loadedTest?.course === requestedCourse && loadedTest?.id === requestedTest ? loadedTest : null;
   const test = library?.data?.test;
   const key = library?.data?.key;
-  const firstQuestion = test ? groupQuestionNumbers(test.parts[0].groups[0])[0] : undefined;
-  const choice =
-    test && (findQuestion(test, question ?? 0) ?? findQuestion(test, firstQuestion ?? 0));
-  const selectedNumbers = choice?.numbers ?? [];
-  const selectedPart = choice?.part.part;
+  const currentPaperId = course && entry ? `${course.id}/${entry.id}` : undefined;
+
+  const hasUnfinishedExam =
+    existingPhase === "running" && existingSession !== null && !existingSession.endedBy;
+  const samePaperPartSession =
+    hasUnfinishedExam &&
+    Boolean(existingSession.partSession) &&
+    existingSession.paperId === currentPaperId
+      ? existingSession
+      : null;
+
+  const completedPartSet = useMemo(
+    () => new Set(samePaperPartSession?.partSession?.completedParts ?? []),
+    [samePaperPartSession],
+  );
+
+  const partProgress = useMemo<PartProgressMap | undefined>(() => {
+    if (!test || !samePaperPartSession) return undefined;
+    const map: PartProgressMap = {};
+    for (const part of test.parts) {
+      const partTest = selectPracticePart(test, part.part);
+      const total = part.groups.flatMap(groupQuestionNumbers).length;
+      const answered = partTest ? answeredSet(partTest, samePaperPartSession.responses).size : 0;
+      const completed = completedPartSet.has(part.part);
+      let partScore: { raw: number; total: number } | undefined;
+      if (completed && partTest && key) {
+        const rep = score(partTest, practiceAnswerKey(key, partTest), samePaperPartSession.responses);
+        partScore = { raw: rep.raw, total: rep.total };
+      }
+      map[part.part] = { completed, answered, total, score: partScore };
+    }
+    return map;
+  }, [test, key, samePaperPartSession, completedPartSet]);
+
+  const firstRemainingPart =
+    test?.parts.find((p) => !completedPartSet.has(p.part))?.part ?? test?.parts[0]?.part ?? 1;
+  const selectedPart =
+    test &&
+    partChoice !== null &&
+    test.parts.some((p) => p.part === partChoice) &&
+    !completedPartSet.has(partChoice)
+      ? partChoice
+      : firstRemainingPart;
+  const activePartObj = test?.parts.find((p) => p.part === selectedPart) ?? test?.parts[0];
+  const selectedPartNumbers = activePartObj
+    ? activePartObj.groups.flatMap(groupQuestionNumbers)
+    : [];
 
   const tracks = useMemo(() => {
     if (test?.type !== "listening") return NO_AUDIO;
-    if (mode === "question" && selectedPart !== undefined) {
+    if (mode === "part") {
       return tracksForPart(test, selectedPart) ?? NO_AUDIO;
     }
     return test.audio ?? NO_AUDIO;
@@ -147,10 +196,13 @@ export function SetupPage({ type }: { type: TestType }) {
     audio.failedTracks.length > 0;
 
   const section = type === "listening" ? "Listening" : "Reading";
-  const questionLabel =
-    selectedNumbers.length > 1
-      ? "Questions " + selectedNumbers[0] + "–" + selectedNumbers.at(-1)
-      : "Question " + selectedNumbers[0];
+  const partRangeLabel =
+    selectedPartNumbers.length > 0
+      ? `Q${selectedPartNumbers[0]}–${selectedPartNumbers[selectedPartNumbers.length - 1]}`
+      : "";
+  const selectedPartLabel = activePartObj
+    ? `${partDisplayLabel(activePartObj, type)}${partRangeLabel ? ` (${partRangeLabel})` : ""}`
+    : `Part ${selectedPart}`;
 
   const duration =
     test?.type === "listening"
@@ -159,10 +211,12 @@ export function SetupPage({ type }: { type: TestType }) {
         : "Loading…"
       : formatDuration(test?.durationSeconds ?? 0);
 
-  const hasUnfinishedExam =
-    existingPhase === "running" && existingSession !== null && !existingSession.endedBy;
-
-  function requestBegin(targetMode: "exam" | "question") {
+  function requestBegin(targetMode: PracticeMode) {
+    // Continuing an active single-part session on the exact same test needs no overwrite confirmation.
+    if (targetMode === "part" && samePaperPartSession) {
+      onStart();
+      return;
+    }
     if (hasUnfinishedExam) {
       setConfirmOverwrite(targetMode);
       return;
@@ -175,23 +229,26 @@ export function SetupPage({ type }: { type: TestType }) {
     if (!test || !key || !course || !entry) return;
     if (test.type === "listening" && !audioAllReady && !canProceedWithPartial) return;
     const paperId = course.id + "/" + entry.id;
-    if (mode === "question") {
-      const practice = selectPracticeQuestion(test, selectedNumbers[0]);
-      if (!practice) return;
-      const params = new URLSearchParams({
-        mode: "question",
-        question: String(selectedNumbers[0]),
-        course: course.id,
-        test: entry.id,
-      });
-      start(
-        practice,
-        practiceAnswerKey(key, practice),
-        { returnTo: "/setup/" + type + "?" + params, mode: "question" },
-        undefined,
-        volume,
-        paperId,
-      );
+    if (mode === "part") {
+      if (samePaperPartSession) {
+        resumeSavedSession();
+        selectPartToWork(selectedPart);
+      } else {
+        const params = new URLSearchParams({
+          mode: "part",
+          part: String(selectedPart),
+          course: course.id,
+          test: entry.id,
+        });
+        startPartTest(
+          test,
+          key,
+          selectedPart,
+          "/setup/" + type + "?" + params,
+          volume,
+          paperId,
+        );
+      }
     } else {
       void enter();
       start(test, key, undefined, audio.durations, volume, paperId);
@@ -261,7 +318,8 @@ export function SetupPage({ type }: { type: TestType }) {
                     onChange={(event) => {
                       setCourseId(event.target.value);
                       setTestId(null);
-                      setQuestion(null);
+                      setPartChoice(null);
+                      setConfirmAbandonSamePaper(false);
                     }}
                     className="mt-2 w-full rounded-lg px-3 py-2.5 text-sm"
                   >
@@ -285,7 +343,10 @@ export function SetupPage({ type }: { type: TestType }) {
                         type="button"
                         aria-pressed={entry.id === option.id}
                         onClick={() => {
-                          if (entry.id !== option.id) setQuestion(null);
+                          if (entry.id !== option.id) {
+                            setPartChoice(null);
+                            setConfirmAbandonSamePaper(false);
+                          }
                           setTestId(option.id);
                         }}
                         className="rounded-lg border border-edge px-3 py-2.5 text-sm font-medium hover:border-accent aria-pressed:border-accent aria-pressed:bg-[color-mix(in_srgb,var(--accent)_6%,var(--bg))] aria-pressed:font-semibold aria-pressed:text-accent"
@@ -321,11 +382,67 @@ export function SetupPage({ type }: { type: TestType }) {
             <PracticeSettings
               test={test}
               mode={mode}
-              partNumber={selectedPart}
-              selected={selectedNumbers}
+              selectedPart={selectedPart}
+              partProgress={partProgress}
               onMode={setMode}
-              onQuestion={setQuestion}
+              onPart={setPartChoice}
             />
+          )}
+
+          {mode === "part" && samePaperPartSession && test && (
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-accent/50 bg-[color-mix(in_srgb,var(--accent)_5%,var(--bg))] px-4 py-3 text-sm">
+              <div className="space-y-0.5">
+                <p className="font-semibold text-accent">
+                  当前试卷有进行中的分 Part 测试（已完成{" "}
+                  {samePaperPartSession.partSession?.completedParts.length ?? 0}/{test.parts.length}）
+                </p>
+                <p className="text-xs text-muted">
+                  选择上方任意未完成的 {type === "reading" ? "Passage" : "Part"} 即可继续并合并为同一份完整成绩。
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    resumeSavedSession();
+                    openPartHub();
+                    router.push("/test");
+                  }}
+                  className="rounded-lg border border-edge-strong bg-bg px-3 py-1.5 text-xs font-medium hover:border-accent"
+                >
+                  查看进度总览
+                </button>
+                {confirmAbandonSamePaper ? (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        reset();
+                        setConfirmAbandonSamePaper(false);
+                      }}
+                      className="rounded-lg border border-incorrect px-3 py-1.5 text-xs font-semibold text-incorrect hover:bg-panel"
+                    >
+                      确认放弃
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setConfirmAbandonSamePaper(false)}
+                      className="rounded-lg border border-edge px-2.5 py-1.5 text-xs text-muted hover:text-fg"
+                    >
+                      取消
+                    </button>
+                  </>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setConfirmAbandonSamePaper(true)}
+                    className="rounded-lg border border-edge px-3 py-1.5 text-xs font-medium text-muted hover:border-incorrect hover:text-incorrect"
+                  >
+                    放弃本次测试
+                  </button>
+                )}
+              </div>
+            </div>
           )}
 
           {test?.type === "listening" && tracks.length > 0 && (
@@ -348,7 +465,7 @@ export function SetupPage({ type }: { type: TestType }) {
                   ? test.parts.flatMap((part) => part.groups.flatMap(groupQuestionNumbers)).length +
                     " questions · " +
                     duration
-                  : questionLabel + " · Untimed"}
+                  : `${selectedPartLabel} · 不限时`}
               </p>
               {test.type === "listening" && !audioAllReady && (
                 <p
@@ -384,7 +501,11 @@ export function SetupPage({ type }: { type: TestType }) {
                 onClick={() => requestBegin(mode)}
                 className="w-full rounded-lg bg-accent px-5 py-2.5 text-sm font-semibold text-accent-fg transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50 sm:w-auto"
               >
-                {mode === "question" ? "Start practice" : "Continue"}
+                {mode === "part"
+                  ? samePaperPartSession
+                    ? `继续 ${activePartObj ? partDisplayLabel(activePartObj, type) : `Part ${selectedPart}`}`
+                    : `Start ${activePartObj ? partDisplayLabel(activePartObj, type) : `Part ${selectedPart}`}`
+                  : "Continue"}
                 <span aria-hidden className="ml-2">
                   →
                 </span>
@@ -475,7 +596,7 @@ function AudioPreloadPanel({
         <div>
           <h3 className="text-sm font-semibold">{title}</h3>
           <p className="text-xs text-muted">
-            {isFormal ? "正式模考前预缓存全部音频，减少中途断流风险" : "按当前题所属段落预加载音频"}
+            {isFormal ? "正式模考前预缓存全部音频，减少中途断流风险" : "按当前所选 Part 预加载音频"}
           </p>
         </div>
         {failedCount > 1 && (
