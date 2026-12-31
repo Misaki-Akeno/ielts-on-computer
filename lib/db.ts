@@ -7,6 +7,7 @@ import type {
   PartAttemptSummary,
   QuestionCategory,
 } from "./analytics";
+import type { AttemptSummary } from "./paperHistory";
 import type { TestType } from "./schema";
 import type { QuestionResult } from "./scoring";
 
@@ -456,6 +457,57 @@ export async function dbListAttempts(options?: {
   `) as AttemptRow[];
 
   return rows.map(rowToAttempt);
+}
+
+type AttemptSummaryRow = {
+  id: string;
+  paper_id: string | null;
+  title: string;
+  type: TestType;
+  finished_at: string | number;
+  is_practice: boolean;
+  is_redo: boolean;
+  raw_score: number;
+  total_questions: number;
+  band: number;
+  parts: PartAttemptSummary[];
+};
+
+/**
+ * Lightweight attempt summaries for paper-selection history checks.
+ * Omits heavy `questions` and `review_state` JSONB columns.
+ */
+export async function dbListAttemptSummaries(options?: {
+  type?: TestType;
+  limit?: number;
+}): Promise<AttemptSummary[]> {
+  const sql = getSql();
+  const limit = Math.min(Math.max(options?.limit ?? 2000, 1), 5000);
+  const typeFilter = options?.type ?? null;
+
+  const rows = (await sql`
+    SELECT
+      id, paper_id, title, type, finished_at,
+      is_practice, is_redo, raw_score, total_questions, band, parts
+    FROM exam_attempts
+    WHERE (${typeFilter}::text IS NULL OR type = ${typeFilter})
+    ORDER BY finished_at DESC
+    LIMIT ${limit}
+  `) as AttemptSummaryRow[];
+
+  return rows.map((row) => ({
+    id: row.id,
+    paperId: row.paper_id ?? undefined,
+    title: row.title,
+    type: row.type,
+    finishedAt: Number(row.finished_at),
+    isPractice: Boolean(row.is_practice),
+    isRedo: Boolean(row.is_redo),
+    raw: Number(row.raw_score),
+    total: Number(row.total_questions),
+    band: Number(row.band),
+    parts: Array.isArray(row.parts) ? row.parts : [],
+  }));
 }
 
 export async function dbGetAttempt(id: string): Promise<ExamAttempt | null> {

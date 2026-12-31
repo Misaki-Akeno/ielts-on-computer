@@ -2,6 +2,7 @@
 
 import type { AttemptReviewState, ExamAttempt, MistakeItem } from "./analytics";
 import { loadLibraryTest } from "./library";
+import type { AttemptSummary } from "./paperHistory";
 import { practiceAnswerKey, selectSubsetTest } from "./practice";
 import {
   parseAnswerKey,
@@ -291,6 +292,24 @@ export async function submitAttemptCloud(attempt: ExamAttempt): Promise<void> {
 /* ---------------------------------------------------------------------------
  * Overview, Attempts & Mistakes (Neon PostgreSQL)
  * ------------------------------------------------------------------------- */
+
+export async function loadAttemptSummaries(
+  type?: TestType,
+  signal?: AbortSignal,
+): Promise<{ configured: boolean; attempts: AttemptSummary[] }> {
+  if (!isRemoteStorageAvailable()) {
+    return { configured: false, attempts: [] };
+  }
+  const query = type ? `?type=${encodeURIComponent(type)}` : "";
+  const data = await fetchJson<{ configured: boolean; attempts?: AttemptSummary[] }>(
+    `/api/study/attempts${query}`,
+    signal ? { signal } : undefined,
+  );
+  return {
+    configured: Boolean(data.configured),
+    attempts: data.attempts ?? [],
+  };
+}
 
 export async function loadStudyOverview(): Promise<StudyOverview> {
   if (!isRemoteStorageAvailable()) {

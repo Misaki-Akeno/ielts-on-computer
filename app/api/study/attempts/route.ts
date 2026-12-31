@@ -1,10 +1,41 @@
 import { NextResponse } from "next/server";
 import type { ExamAttempt } from "@/lib/analytics";
-import { dbUpsertAttempts, isDatabaseConfigured } from "@/lib/db";
+import { dbListAttemptSummaries, dbUpsertAttempts, isDatabaseConfigured } from "@/lib/db";
+import { TEST_TYPES, type TestType } from "@/lib/schema";
 import { UpsertAttemptsBodySchema } from "@/lib/studySchemas";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
+
+export async function GET(request: Request) {
+  if (!isDatabaseConfigured()) {
+    return NextResponse.json(
+      { configured: false, attempts: [] },
+      { headers: { "Cache-Control": "private, no-store" } },
+    );
+  }
+
+  const { searchParams } = new URL(request.url);
+  const rawType = searchParams.get("type");
+  let type: TestType | undefined;
+  if (rawType !== null && rawType !== "") {
+    if (!TEST_TYPES.includes(rawType as TestType)) {
+      return NextResponse.json({ error: "Invalid test type" }, { status: 400 });
+    }
+    type = rawType as TestType;
+  }
+
+  try {
+    const attempts = await dbListAttemptSummaries({ type, limit: 2000 });
+    return NextResponse.json(
+      { configured: true, attempts },
+      { headers: { "Cache-Control": "private, no-store" } },
+    );
+  } catch (error) {
+    console.error("Failed to list attempt summaries from Neon:", error);
+    return NextResponse.json({ error: "Database read failed" }, { status: 502 });
+  }
+}
 
 export async function POST(request: Request) {
   if (!isDatabaseConfigured()) {

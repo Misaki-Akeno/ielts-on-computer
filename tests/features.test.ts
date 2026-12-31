@@ -14,9 +14,18 @@ import {
 } from "../lib/analytics";
 import {
   exportLearningData,
+  loadAttemptSummaries,
   toCloudActiveSession,
   validateBackupPayload,
 } from "../lib/persistence";
+import {
+  buildPaperHistoryIndex,
+  findNextUnattemptedPaper,
+  mergePendingAttempt,
+  shouldWarnRetake,
+  type AttemptSummary,
+} from "../lib/paperHistory";
+import type { Course } from "../lib/library";
 import { buildMistakeItem } from "../components/results/ResultsScreen";
 import { practiceAnswerKey, selectSubsetTest } from "../lib/practice";
 import { AnswerKeySchema, TestSchema, testQuestionNumbers } from "../lib/schema";
@@ -406,6 +415,261 @@ test("exportLearningData rejects on network failure and submit() retries idempot
     assert.equal(id2, fixedAttemptId);
   } finally {
     api.reset();
+    globalThis.fetch = origFetch;
+    if (origWindow === undefined) delete (globalThis as { window?: unknown }).window;
+    else (globalThis as { window?: unknown }).window = origWindow;
+  }
+});
+
+test("paperHistory indexes formal/practice attempts, matches legacy titles, finds unattempted papers, and guards retakes", () => {
+  const courses: Course[] = [
+    {
+      id: "cambridge-20",
+      title: "Cambridge IELTS 20 Academic",
+      tests: [
+        { id: "test-1-reading", label: "Test 1", type: "reading" },
+        { id: "test-2-reading", label: "Test 2", type: "reading" },
+        { id: "test-10-reading", label: "Test 10", type: "reading" },
+        { id: "test-1-listening", label: "Test 1", type: "listening" },
+      ],
+    },
+    {
+      id: "cambridge-19",
+      title: "Cambridge IELTS 19 Academic",
+      tests: [
+        { id: "test-1-reading", label: "Test 1", type: "reading" },
+        { id: "test-2-reading", label: "Test 2", type: "reading" },
+      ],
+    },
+  ];
+
+  const attempts: AttemptSummary[] = [
+    {
+      id: "att-1",
+      paperId: "cambridge-20/test-1-reading",
+      title: "Cambridge IELTS 20 Academic · Test 1 · Reading",
+      type: "reading",
+      finishedAt: 1000,
+      isPractice: false,
+      isRedo: false,
+      raw: 30,
+      total: 40,
+      band: 7.0,
+      parts: [
+        { part: 1, correct: 11, total: 13, timeSeconds: 900 },
+        { part: 2, correct: 10, total: 13, timeSeconds: 1000 },
+        { part: 3, correct: 9, total: 14, timeSeconds: 1100 },
+      ],
+    },
+    {
+      id: "att-2",
+      paperId: "cambridge-20/test-1-reading",
+      title: "Cambridge IELTS 20 Academic · Test 1 · Reading",
+      type: "reading",
+      finishedAt: 2000,
+      isPractice: false,
+      isRedo: false,
+      raw: 34,
+      total: 40,
+      band: 7.5,
+      parts: [
+        { part: 1, correct: 12, total: 13, timeSeconds: 850 },
+        { part: 2, correct: 11, total: 13, timeSeconds: 950 },
+        { part: 3, correct: 11, total: 14, timeSeconds: 1050 },
+      ],
+    },
+    {
+      id: "att-3",
+      paperId: "cambridge-20/test-2-reading",
+      title: "Cambridge IELTS 20 Academic · Test 2 · Reading",
+      type: "reading",
+      finishedAt: 3000,
+      isPractice: true,
+      isRedo: false,
+      raw: 10,
+      total: 13,
+      band: 6.5,
+      parts: [{ part: 1, correct: 10, total: 13, timeSeconds: 600 }],
+    },
+    // Legacy attempt without paperId — should match cambridge-19/test-1-reading, NOT test-10-reading.
+    {
+      id: "att-legacy",
+      title: "Cambridge IELTS 19 Academic · Test 1 · Reading",
+      type: "reading",
+      finishedAt: 2500,
+      isPractice: false,
+      isRedo: false,
+      raw: 35,
+      total: 40,
+      band: 8.0,
+      parts: [],
+    },
+    // Different section — must be ignored for reading index.
+    {
+      id: "att-listening",
+      paperId: "cambridge-20/test-1-listening",
+      title: "Cambridge IELTS 20 Academic · Test 1 · Listening",
+      type: "listening",
+      finishedAt: 4000,
+      isPractice: false,
+      isRedo: false,
+      raw: 32,
+      total: 40,
+      band: 7.5,
+      parts: [],
+    },
+  ];
+
+  const index = buildPaperHistoryIndex(attempts, courses, "reading");
+  assert.equal(index.totalTests, 5);
+  assert.equal(index.totalDoneTests, 3);
+  assert.equal(index.totalUnattemptedTests, 2);
+
+  // Test 1 in C20 has 2 formal attempts, latest & best is 7.5, and per-part stats are populated.
+  const c20t1 = index.byPaperId["cambridge-20/test-1-reading"];
+  assert.ok(c20t1);
+  assert.equal(c20t1.formalAttempts.length, 2);
+  assert.equal(c20t1.latestFormal?.band, 7.5);
+  assert.equal(c20t1.bestFormal?.band, 7.5);
+  assert.equal(c20t1.partHistory[1]?.attemptsCount, 2);
+  assert.equal(c20t1.partHistory[1]?.latestCorrect, 12);
+
+  // Test 2 in C20 has only a practice attempt on Part 1.
+  const c20t2 = index.byPaperId["cambridge-20/test-2-reading"];
+  assert.ok(c20t2);
+  assert.equal(c20t2.hasFormal, false);
+  assert.equal(c20t2.practiceAttempts.length, 1);
+
+  // Test 10 in C20 must NOT falsely match Test 1.
+  assert.equal(index.byPaperId["cambridge-20/test-10-reading"], undefined);
+
+  // Legacy attempt without paperId matched C19 Test 1 by normalized title prefix.
+  const c19t1 = index.byPaperId["cambridge-19/test-1-reading"];
+  assert.ok(c19t1);
+  assert.equal(c19t1.bestFormal?.band, 8.0);
+
+  // Course stats
+  assert.deepEqual(index.byCourseId["cambridge-20"], {
+    courseId: "cambridge-20",
+    totalTests: 3,
+    doneTests: 2,
+    doneFormalTests: 1,
+  });
+
+  // Retake guard rules
+  assert.equal(shouldWarnRetake(undefined, "exam", 1), false);
+  assert.equal(shouldWarnRetake(c20t1, "exam", 1), true);
+  assert.equal(shouldWarnRetake(c20t1, "part", 3), true);
+  // Only Part 1 was practiced on Test 2: warn on Part 1 or full exam, allow untouched Part 2.
+  assert.equal(shouldWarnRetake(c20t2, "exam", 1), true);
+  assert.equal(shouldWarnRetake(c20t2, "part", 1), true);
+  assert.equal(shouldWarnRetake(c20t2, "part", 2), false);
+  // Legacy attempt with empty parts warns conservatively on any part.
+  assert.equal(shouldWarnRetake(c19t1, "part", 2), true);
+
+  // Next unattempted prefers remaining test in current course first, then other courses.
+  const nextInC20 = findNextUnattemptedPaper(
+    courses,
+    "reading",
+    index.byPaperId,
+    "cambridge-20",
+    "test-1-reading",
+  );
+  assert.equal(nextInC20?.paperId, "cambridge-20/test-10-reading");
+
+  // When all remaining tests in C20 are marked done, jumps to C19 Test 2.
+  const nextAcrossCourses = findNextUnattemptedPaper(
+    courses,
+    "reading",
+    {
+      ...index.byPaperId,
+      "cambridge-20/test-10-reading": c20t1,
+    },
+    "cambridge-20",
+    "test-1-reading",
+  );
+  assert.equal(nextAcrossCourses?.paperId, "cambridge-19/test-2-reading");
+
+  // When all tests are done, returns null.
+  const noneLeft = findNextUnattemptedPaper(
+    courses,
+    "reading",
+    {
+      ...index.byPaperId,
+      "cambridge-20/test-10-reading": c20t1,
+      "cambridge-19/test-2-reading": c19t1,
+    },
+    "cambridge-20",
+    "test-1-reading",
+  );
+  assert.equal(noneLeft, null);
+
+  // Pending unsynced submission is merged and deduplicated cleanly.
+  const pending: ExamAttempt = {
+    id: "pending-1",
+    paperId: "cambridge-19/test-2-reading",
+    title: "Cambridge IELTS 19 Academic · Test 2 · Reading",
+    type: "reading",
+    startedAt: 4900,
+    finishedAt: 5000,
+    endedBy: "manual",
+    isPractice: false,
+    isRedo: false,
+    raw: 33,
+    total: 40,
+    band: 7.5,
+    totalTimeSeconds: 100,
+    parts: [],
+    questions: [],
+  };
+  const merged = mergePendingAttempt(attempts, pending, "reading");
+  assert.equal(merged[0]?.id, "pending-1");
+  assert.equal(merged.filter((a) => a.id === "pending-1").length, 1);
+  // Deduplicates when already present.
+  const mergedAgain = mergePendingAttempt(merged, pending, "reading");
+  assert.equal(mergedAgain.filter((a) => a.id === "pending-1").length, 1);
+});
+
+test("loadAttemptSummaries queries /api/study/attempts with section filter", async () => {
+  const origWindow = (globalThis as { window?: unknown }).window;
+  const origFetch = globalThis.fetch;
+  const urls: string[] = [];
+
+  (globalThis as { window?: unknown }).window = {
+    location: { protocol: "https:" },
+  };
+  globalThis.fetch = (async (input: string | URL | Request) => {
+    const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+    urls.push(url);
+    return new Response(
+      JSON.stringify({
+        configured: true,
+        attempts: [
+          {
+            id: "a1",
+            paperId: "cambridge-20/test-1-reading",
+            title: "Test 1",
+            type: "reading",
+            finishedAt: 1000,
+            isPractice: false,
+            isRedo: false,
+            raw: 30,
+            total: 40,
+            band: 7.0,
+            parts: [],
+          },
+        ],
+      }),
+      { status: 200 },
+    );
+  }) as typeof fetch;
+
+  try {
+    const res = await loadAttemptSummaries("reading");
+    assert.equal(res.configured, true);
+    assert.equal(res.attempts.length, 1);
+    assert.deepEqual(urls, ["/api/study/attempts?type=reading"]);
+  } finally {
     globalThis.fetch = origFetch;
     if (origWindow === undefined) delete (globalThis as { window?: unknown }).window;
     else (globalThis as { window?: unknown }).window = origWindow;

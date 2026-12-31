@@ -1,15 +1,28 @@
 "use client";
 
+import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useEffect, useId, useMemo, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useId, useMemo, useState, useSyncExternalStore } from "react";
 import {
   getAudioCacheEntry,
   preloadAudioTrack,
   subscribeAudioCache,
   type TrackCacheEntry,
 } from "@/lib/audioCache";
+import { formatBand } from "@/lib/bandTables";
 import { listeningTime, partDisplayLabel } from "@/lib/exam";
 import { loadCatalog, loadLibraryTest, type Course } from "@/lib/library";
+import {
+  buildPaperHistoryIndex,
+  findNextUnattemptedPaper,
+  formatAttemptTimestamp,
+  mergePendingAttempt,
+  shouldWarnRetake,
+  type AttemptSummary,
+  type PaperHistorySummary,
+  type UnattemptedPaperTarget,
+} from "@/lib/paperHistory";
+import { loadAttemptSummaries } from "@/lib/persistence";
 import { practiceAnswerKey, selectPracticePart, tracksForPart } from "@/lib/practice";
 import { answeredSet, navEntries } from "@/lib/progress";
 import {
@@ -49,6 +62,7 @@ export function SetupPage({ type }: { type: TestType }) {
   const reset = useTestStore((state) => state.reset);
   const existingPhase = useTestStore((state) => state.phase);
   const existingSession = useTestStore((state) => state.session);
+  const pendingSubmission = useTestStore((state) => state.pendingSubmission);
   const resumeSavedSession = useTestStore((state) => state.resumeSavedSession);
   const courseSelectId = useId();
   const [catalog, setCatalog] = useState<Catalog | null>(null);
@@ -61,7 +75,34 @@ export function SetupPage({ type }: { type: TestType }) {
   const [briefing, setBriefing] = useState(false);
   const [starting, setStarting] = useState(false);
   const [confirmOverwrite, setConfirmOverwrite] = useState<PracticeMode | null>(null);
+  const [confirmRetake, setConfirmRetake] = useState<PracticeMode | null>(null);
   const [confirmAbandonSamePaper, setConfirmAbandonSamePaper] = useState(false);
+  const [rawAttempts, setRawAttempts] = useState<AttemptSummary[]>([]);
+  const [historyStatus, setHistoryStatus] = useState<"loading" | "ready" | "unconfigured" | "error">("loading");
+  const [historyError, setHistoryError] = useState<string | null>(null);
+  const [historyReloadKey, setHistoryReloadKey] = useState(0);
+
+  const retryHistory = useCallback(() => {
+    setHistoryStatus("loading");
+    setHistoryError(null);
+    setHistoryReloadKey((k) => k + 1);
+  }, []);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    loadAttemptSummaries(type, controller.signal)
+      .then((res) => {
+        if (controller.signal.aborted) return;
+        setRawAttempts(res.attempts);
+        setHistoryStatus(res.configured ? "ready" : "unconfigured");
+      })
+      .catch((err: unknown) => {
+        if (controller.signal.aborted) return;
+        setHistoryStatus("error");
+        setHistoryError(err instanceof Error ? err.message : "无法获取历史成绩");
+      });
+    return () => controller.abort();
+  }, [type, historyReloadKey]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -83,12 +124,46 @@ export function SetupPage({ type }: { type: TestType }) {
     return () => controller.abort();
   }, []);
 
-  const courses = catalog?.courses.filter((entry) => entry.tests.some((test) => test.type === type)) ?? [];
+  const courses = useMemo(
+    () => catalog?.courses.filter((entry) => entry.tests.some((test) => test.type === type)) ?? [],
+    [catalog, type],
+  );
   const course = courses.find((entry) => entry.id === courseId) ?? courses[0];
   const choices = course?.tests.filter((entry) => entry.type === type) ?? [];
   const entry = choices.find((entry) => entry.id === testId) ?? choices[0];
   const requestedCourse = course?.id;
   const requestedTest = entry?.id;
+
+  const currentPaperId = course && entry ? `${course.id}/${entry.id}` : undefined;
+  const library =
+    loadedTest?.course === requestedCourse && loadedTest?.id === requestedTest ? loadedTest : null;
+  const test = library?.data?.test;
+  const key = library?.data?.key;
+
+  const loadedTestTitle = test?.title;
+  const loadedTitles = useMemo(
+    () => (currentPaperId && loadedTestTitle ? { [currentPaperId]: loadedTestTitle } : undefined),
+    [currentPaperId, loadedTestTitle],
+  );
+  const allAttempts = useMemo(
+    () => mergePendingAttempt(rawAttempts, pendingSubmission, type),
+    [rawAttempts, pendingSubmission, type],
+  );
+  const historyIndex = useMemo(
+    () => buildPaperHistoryIndex(allAttempts, courses, type, loadedTitles),
+    [allAttempts, courses, type, loadedTitles],
+  );
+  const currentPaperHistory = currentPaperId ? historyIndex.byPaperId[currentPaperId] : undefined;
+  const nextUnattempted = findNextUnattemptedPaper(
+    courses,
+    type,
+    historyIndex.byPaperId,
+    requestedCourse,
+    requestedTest,
+  );
+  const anyChoiceHasHistory = Boolean(
+    course && choices.some((opt) => Boolean(historyIndex.byPaperId[`${course.id}/${opt.id}`])),
+  );
 
   useEffect(() => {
     if (!requestedCourse || !requestedTest) return;
@@ -124,12 +199,6 @@ export function SetupPage({ type }: { type: TestType }) {
       });
     return () => controller.abort();
   }, [requestedCourse, requestedTest, type]);
-
-  const library =
-    loadedTest?.course === requestedCourse && loadedTest?.id === requestedTest ? loadedTest : null;
-  const test = library?.data?.test;
-  const key = library?.data?.key;
-  const currentPaperId = course && entry ? `${course.id}/${entry.id}` : undefined;
 
   const hasUnfinishedExam =
     existingPhase === "running" && existingSession !== null && !existingSession.endedBy;
@@ -211,18 +280,34 @@ export function SetupPage({ type }: { type: TestType }) {
         : "Loading…"
       : formatDuration(test?.durationSeconds ?? 0);
 
-  function requestBegin(targetMode: PracticeMode) {
-    // Continuing an active single-part session on the exact same test needs no overwrite confirmation.
-    if (targetMode === "part" && samePaperPartSession) {
-      onStart();
-      return;
-    }
+  function proceedAfterRetakeCheck(targetMode: PracticeMode) {
     if (hasUnfinishedExam) {
       setConfirmOverwrite(targetMode);
       return;
     }
     if (targetMode === "exam") setBriefing(true);
     else onStart();
+  }
+
+  function requestBegin(targetMode: PracticeMode) {
+    // Continuing an active single-part session on the exact same test needs no overwrite or retake confirmation.
+    if (targetMode === "part" && samePaperPartSession) {
+      onStart();
+      return;
+    }
+    if (shouldWarnRetake(currentPaperHistory, targetMode, selectedPart)) {
+      setConfirmRetake(targetMode);
+      return;
+    }
+    proceedAfterRetakeCheck(targetMode);
+  }
+
+  function switchToPaper(target: UnattemptedPaperTarget) {
+    setCourseId(target.courseId);
+    setTestId(target.testId);
+    setPartChoice(null);
+    setConfirmRetake(null);
+    setConfirmAbandonSamePaper(false);
   }
 
   function onStart(volume = 0.8) {
@@ -309,9 +394,19 @@ export function SetupPage({ type }: { type: TestType }) {
             <>
               {courses.length > 1 ? (
                 <div>
-                  <label htmlFor={courseSelectId} className="block text-sm font-semibold">
-                    Course
-                  </label>
+                  <div className="flex flex-wrap items-baseline justify-between gap-2">
+                    <label htmlFor={courseSelectId} className="block text-sm font-semibold">
+                      Course
+                    </label>
+                    {historyStatus === "ready" && historyIndex.totalTests > 0 && (
+                      <span className="text-xs text-muted">
+                        已刷 {historyIndex.totalDoneTests}/{historyIndex.totalTests} 套
+                        {historyIndex.totalUnattemptedTests > 0
+                          ? ` · 剩余 ${historyIndex.totalUnattemptedTests} 套未刷`
+                          : " · 全部已刷"}
+                      </span>
+                    )}
+                  </div>
                   <select
                     id={courseSelectId}
                     value={course.id}
@@ -319,44 +414,115 @@ export function SetupPage({ type }: { type: TestType }) {
                       setCourseId(event.target.value);
                       setTestId(null);
                       setPartChoice(null);
+                      setConfirmRetake(null);
                       setConfirmAbandonSamePaper(false);
                     }}
                     className="mt-2 w-full rounded-lg px-3 py-2.5 text-sm"
                   >
-                    {courses.map((option) => (
-                      <option key={option.id} value={option.id}>
-                        {option.title}
-                      </option>
-                    ))}
+                    {courses.map((option) => {
+                      const stat = historyIndex.byCourseId[option.id];
+                      const suffix =
+                        stat && stat.doneTests > 0
+                          ? stat.doneTests >= stat.totalTests
+                            ? `（已全刷 ${stat.doneTests}/${stat.totalTests}）`
+                            : `（已刷 ${stat.doneTests}/${stat.totalTests}）`
+                          : "";
+                      return (
+                        <option key={option.id} value={option.id}>
+                          {option.title}
+                          {suffix}
+                        </option>
+                      );
+                    })}
                   </select>
                 </div>
               ) : (
-                <h2 className="text-lg font-semibold tracking-tight">{course.title}</h2>
+                <div className="flex flex-wrap items-baseline justify-between gap-2">
+                  <h2 className="text-lg font-semibold tracking-tight">{course.title}</h2>
+                  {historyStatus === "ready" && historyIndex.totalTests > 0 && (
+                    <span className="text-xs text-muted">
+                      已刷 {historyIndex.totalDoneTests}/{historyIndex.totalTests} 套
+                    </span>
+                  )}
+                </div>
               )}
               {choices.length > 1 && (
                 <fieldset className="min-w-0">
                   <legend className="mb-2 text-sm font-semibold">Test</legend>
-                  <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,6rem),1fr))] gap-2">
-                    {choices.map((option) => (
-                      <button
-                        key={option.id}
-                        type="button"
-                        aria-pressed={entry.id === option.id}
-                        onClick={() => {
-                          if (entry.id !== option.id) {
-                            setPartChoice(null);
-                            setConfirmAbandonSamePaper(false);
-                          }
-                          setTestId(option.id);
-                        }}
-                        className="rounded-lg border border-edge px-3 py-2.5 text-sm font-medium hover:border-accent aria-pressed:border-accent aria-pressed:bg-[color-mix(in_srgb,var(--accent)_6%,var(--bg))] aria-pressed:font-semibold aria-pressed:text-accent"
-                      >
-                        {option.label}
-                      </button>
-                    ))}
+                  <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,6.5rem),1fr))] gap-2">
+                    {choices.map((option) => {
+                      const optPaperId = `${course.id}/${option.id}`;
+                      const optHist = historyIndex.byPaperId[optPaperId];
+                      const isPressed = entry.id === option.id;
+                      const statusTag = optHist?.hasFormal && optHist.latestFormal
+                        ? `✓ ${formatBand(optHist.latestFormal.band)}分`
+                        : optHist
+                          ? `练过 ${optHist.attempts.length}次`
+                          : anyChoiceHasHistory
+                            ? "未刷"
+                            : null;
+
+                      return (
+                        <button
+                          key={option.id}
+                          type="button"
+                          aria-pressed={isPressed}
+                          onClick={() => {
+                            if (entry.id !== option.id) {
+                              setPartChoice(null);
+                              setConfirmRetake(null);
+                              setConfirmAbandonSamePaper(false);
+                            }
+                            setTestId(option.id);
+                          }}
+                          className="flex flex-col items-center justify-center rounded-lg border border-edge px-3 py-2 text-sm font-medium hover:border-accent aria-pressed:border-accent aria-pressed:bg-[color-mix(in_srgb,var(--accent)_6%,var(--bg))] aria-pressed:font-semibold aria-pressed:text-accent"
+                        >
+                          <span>{option.label}</span>
+                          {statusTag && (
+                            <span
+                              className={
+                                "mt-0.5 text-[11px] font-medium " +
+                                (optHist?.hasFormal
+                                  ? "text-correct"
+                                  : optHist
+                                    ? "text-accent"
+                                    : "text-muted")
+                              }
+                            >
+                              {statusTag}
+                            </span>
+                          )}
+                        </button>
+                      );
+                    })}
                   </div>
                 </fieldset>
               )}
+
+              {historyStatus === "error" && (
+                <div
+                  role="alert"
+                  className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-edge-strong bg-panel px-4 py-2.5 text-xs text-muted"
+                >
+                  <span>历史成绩检测失败（{historyError ?? "网络异常"}），暂时无法判断是否刷过此题。</span>
+                  <button
+                    type="button"
+                    onClick={retryHistory}
+                    className="rounded-md border border-edge-strong bg-bg px-2.5 py-1 font-medium text-fg hover:border-accent"
+                  >
+                    重试检测
+                  </button>
+                </div>
+              )}
+
+              {currentPaperHistory && (
+                <PaperHistoryBanner
+                  history={currentPaperHistory}
+                  nextUnattempted={nextUnattempted}
+                  onSwitchUnattempted={switchToPaper}
+                />
+              )}
+
               {!library && (
                 <p role="status" className="text-sm text-muted">
                   Loading test…
@@ -384,6 +550,7 @@ export function SetupPage({ type }: { type: TestType }) {
               mode={mode}
               selectedPart={selectedPart}
               partProgress={partProgress}
+              partHistory={currentPaperHistory?.partHistory}
               onMode={setMode}
               onPart={setPartChoice}
             />
@@ -515,6 +682,111 @@ export function SetupPage({ type }: { type: TestType }) {
         )}
       </div>
 
+      {confirmRetake && currentPaperHistory && course && entry && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="retake-title"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
+        >
+          <div className="w-full max-w-md rounded-2xl border border-edge bg-bg p-6 shadow-xl">
+            <h2 id="retake-title" className="text-lg font-bold">
+              {confirmRetake === "part"
+                ? `该 ${type === "reading" ? "Passage" : "Part"} 已有历史记录，确认重刷？`
+                : "该试题已有历史成绩，确认重刷？"}
+            </h2>
+            <p className="mt-2 text-sm leading-relaxed text-muted">
+              当前所选试卷为
+              <strong className="text-fg">
+                {" "}
+                {course.title} · {entry.label}
+              </strong>
+              {confirmRetake === "part" && activePartObj
+                ? `（${partDisplayLabel(activePartObj, type)}）`
+                : ""}
+              。
+            </p>
+            <div className="mt-3 rounded-xl border border-edge bg-panel px-3.5 py-2.5 text-xs leading-relaxed">
+              {currentPaperHistory.latestFormal ? (
+                <>
+                  <p className="font-semibold text-fg">
+                    已完成 {currentPaperHistory.formalAttempts.length} 次完整模考
+                    {currentPaperHistory.practiceAttempts.length > 0
+                      ? ` · ${currentPaperHistory.practiceAttempts.length} 次练习/重做`
+                      : ""}
+                  </p>
+                  <p className="mt-0.5 text-muted">
+                    最近一次：Band {formatBand(currentPaperHistory.latestFormal.band)}（
+                    {currentPaperHistory.latestFormal.raw}/{currentPaperHistory.latestFormal.total}）·{" "}
+                    {formatAttemptTimestamp(currentPaperHistory.latestFormal.finishedAt)}
+                  </p>
+                  {currentPaperHistory.formalAttempts.length > 1 && currentPaperHistory.bestFormal && (
+                    <p className="mt-0.5 text-muted">
+                      历史最高：Band {formatBand(currentPaperHistory.bestFormal.band)}（
+                      {currentPaperHistory.bestFormal.raw}/{currentPaperHistory.bestFormal.total}）
+                    </p>
+                  )}
+                </>
+              ) : (
+                currentPaperHistory.latestAttempt && (
+                  <>
+                    <p className="font-semibold text-fg">
+                      已有 {currentPaperHistory.attempts.length} 次练习 / 错题重做记录
+                    </p>
+                    <p className="mt-0.5 text-muted">
+                      最近一次：{currentPaperHistory.latestAttempt.raw}/
+                      {currentPaperHistory.latestAttempt.total}（
+                      {currentPaperHistory.latestAttempt.isRedo ? "错题重做" : "练习"}）·{" "}
+                      {formatAttemptTimestamp(currentPaperHistory.latestAttempt.finishedAt)}
+                    </p>
+                  </>
+                )
+              )}
+              {confirmRetake === "part" && currentPaperHistory.partHistory[selectedPart] && (
+                <p className="mt-1 border-t border-edge pt-1 text-muted">
+                  当前 {type === "reading" ? "Passage" : "Part"} {selectedPart} 历史成绩：
+                  {currentPaperHistory.partHistory[selectedPart].latestCorrect}/
+                  {currentPaperHistory.partHistory[selectedPart].latestTotal}（刷过{" "}
+                  {currentPaperHistory.partHistory[selectedPart].attemptsCount} 次）
+                </p>
+              )}
+            </div>
+            <p className="mt-2.5 text-xs leading-relaxed text-muted">
+              重复作答不会覆盖初刷正确率统计；如果希望刷全新的未做真题，可直接切换下一套未刷试卷。
+            </p>
+            <div className="mt-5 flex flex-wrap justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setConfirmRetake(null)}
+                className="rounded-lg border border-edge px-3.5 py-2 text-sm font-medium hover:border-edge-strong"
+              >
+                取消
+              </button>
+              {nextUnattempted && (
+                <button
+                  type="button"
+                  onClick={() => switchToPaper(nextUnattempted)}
+                  className="rounded-lg border border-accent px-3.5 py-2 text-sm font-semibold text-accent hover:bg-panel"
+                >
+                  换一套未刷的题
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => {
+                  const target = confirmRetake;
+                  setConfirmRetake(null);
+                  proceedAfterRetakeCheck(target);
+                }}
+                className="rounded-lg bg-accent px-4 py-2 text-sm font-semibold text-accent-fg"
+              >
+                仍然重刷
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {confirmOverwrite && hasUnfinishedExam && (
         <div
           role="dialog"
@@ -570,6 +842,79 @@ export function SetupPage({ type }: { type: TestType }) {
         </div>
       )}
     </StartLayout>
+  );
+}
+
+function PaperHistoryBanner({
+  history,
+  nextUnattempted,
+  onSwitchUnattempted,
+}: {
+  history: PaperHistorySummary;
+  nextUnattempted: UnattemptedPaperTarget | null;
+  onSwitchUnattempted: (target: UnattemptedPaperTarget) => void;
+}) {
+  const latestFormal = history.latestFormal;
+  const bestFormal = history.bestFormal;
+  const latestAny = history.latestAttempt;
+
+  return (
+    <div
+      role="status"
+      aria-live="polite"
+      className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-edge-strong bg-[var(--warn-bg)] px-4 py-3 text-sm text-[var(--warn-fg)]"
+    >
+      <div className="min-w-0 space-y-0.5">
+        <p className="font-semibold">
+          {history.hasFormal
+            ? `已检测到该试卷的历史成绩（${history.formalAttempts.length} 次模考${
+                history.practiceAttempts.length > 0
+                  ? ` · ${history.practiceAttempts.length} 次练习/重做`
+                  : ""
+              }）`
+            : `已检测到该试卷的历史练习记录（共 ${history.attempts.length} 次）`}
+        </p>
+        {latestFormal ? (
+          <p className="text-xs opacity-90">
+            最近一次：Band {formatBand(latestFormal.band)}（{latestFormal.raw}/{latestFormal.total}
+            ）· {formatAttemptTimestamp(latestFormal.finishedAt)}
+            {history.formalAttempts.length > 1 && bestFormal
+              ? ` · 最高 Band ${formatBand(bestFormal.band)}（${bestFormal.raw}/${bestFormal.total}）`
+              : ""}
+          </p>
+        ) : (
+          latestAny && (
+            <p className="text-xs opacity-90">
+              最近一次：{latestAny.raw}/{latestAny.total}（
+              {latestAny.isRedo ? "错题重做" : "练习"}）·{" "}
+              {formatAttemptTimestamp(latestAny.finishedAt)}
+            </p>
+          )
+        )}
+        {!nextUnattempted && (
+          <p className="text-xs opacity-80">当前科目题库中所有试卷均已有作答记录。</p>
+        )}
+      </div>
+
+      <div className="flex shrink-0 flex-wrap items-center gap-2">
+        {nextUnattempted && (
+          <button
+            type="button"
+            onClick={() => onSwitchUnattempted(nextUnattempted)}
+            title={`切换到 ${nextUnattempted.courseTitle} · ${nextUnattempted.testLabel}`}
+            className="rounded-lg border border-edge-strong bg-bg px-3 py-1.5 text-xs font-semibold text-fg hover:border-accent"
+          >
+            换一套未刷的题
+          </button>
+        )}
+        <Link
+          href="/history?tab=history"
+          className="rounded-lg border border-edge-strong bg-bg px-3 py-1.5 text-xs font-medium text-fg hover:border-accent"
+        >
+          查看历史成绩
+        </Link>
+      </div>
+    </div>
   );
 }
 

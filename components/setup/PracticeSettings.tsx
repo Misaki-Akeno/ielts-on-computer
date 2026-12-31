@@ -1,6 +1,7 @@
 "use client";
 
 import { partDisplayLabel } from "@/lib/exam";
+import type { PartHistorySummary } from "@/lib/paperHistory";
 import { groupQuestionNumbers, type Test } from "@/lib/schema";
 
 export type PracticeMode = "exam" | "part";
@@ -20,6 +21,7 @@ export function PracticeSettings({
   mode,
   selectedPart,
   partProgress,
+  partHistory,
   onMode,
   onPart,
 }: {
@@ -27,6 +29,7 @@ export function PracticeSettings({
   mode: PracticeMode;
   selectedPart: number;
   partProgress?: PartProgressMap;
+  partHistory?: Record<number, PartHistorySummary>;
   onMode: (mode: PracticeMode) => void;
   onPart: (partNumber: number) => void;
 }) {
@@ -59,6 +62,7 @@ export function PracticeSettings({
               const range =
                 numbers.length > 0 ? `Q${numbers[0]}–${numbers[numbers.length - 1]}` : "";
               const progress = partProgress?.[part.part];
+              const history = partHistory?.[part.part];
               const isCompleted = Boolean(progress?.completed);
               const isSelected = !isCompleted && part.part === selectedPart;
 
@@ -75,7 +79,9 @@ export function PracticeSettings({
                       ? "cursor-default border-correct/40 bg-[color-mix(in_srgb,var(--correct)_7%,var(--bg))] opacity-85"
                       : isSelected
                         ? "border-accent bg-accent text-accent-fg"
-                        : "border-edge bg-bg hover:border-accent")
+                        : history
+                          ? "border-edge-strong bg-bg hover:border-accent"
+                          : "border-edge bg-bg hover:border-accent")
                   }
                 >
                   <div className="flex w-full items-center justify-between gap-2">
@@ -98,7 +104,9 @@ export function PracticeSettings({
                         ? "font-medium text-correct"
                         : isSelected
                           ? "text-accent-fg/90"
-                          : "text-muted")
+                          : history
+                            ? "font-medium text-correct"
+                            : "text-muted")
                     }
                   >
                     {isCompleted
@@ -107,7 +115,9 @@ export function PracticeSettings({
                         : "✓ 已完成"
                       : progress && progress.answered > 0
                         ? `进行中 · 已答 ${progress.answered}/${progress.total}`
-                        : `${numbers.length} 题`}
+                        : history
+                          ? `曾刷过 · ${history.latestCorrect}/${history.latestTotal}`
+                          : `${numbers.length} 题`}
                   </span>
                 </button>
               );
