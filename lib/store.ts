@@ -126,6 +126,7 @@ type State = {
   ) => void;
   selectPartToWork: (partNumber: number) => boolean;
   completeCurrentPart: () => "combined" | "checkpoint" | "noop";
+  convertToPartSession: (lockParts: number[], returnTo?: string) => "combined" | "checkpoint" | "noop";
   openPartHub: () => void;
   answer: (n: number, value: string | string[] | undefined) => void;
   toggleFlag: (n: number) => void;
@@ -750,6 +751,63 @@ export const useTestStore = create<State>((set, get) => ({
     return "checkpoint";
   },
 
+  convertToPartSession: (lockParts, returnTo) => {
+    const { session, phase } = get();
+    if (!session || phase !== "running" || session.endedBy || session.practice) return "noop";
+    const validParts = new Set(session.test.parts.map((p) => p.part));
+    const existingCompleted = session.partSession?.completedParts ?? [];
+    const completedParts = Array.from(
+      new Set([...existingCompleted, ...lockParts].filter((p) => validParts.has(p))),
+    ).sort((a, b) => a - b);
+    if (completedParts.length === 0) return "noop";
+
+    const allDone = session.test.parts.every((p) => completedParts.includes(p.part));
+    const lastCompletedPart = completedParts[completedParts.length - 1];
+    const resolvedReturnTo =
+      returnTo || session.partSession?.returnTo || `/setup/${session.test.type}`;
+
+    if (allDone) {
+      set((state) =>
+        withSession(state, (s) => ({
+          ...s,
+          endsAt: null,
+          remainingMs: null,
+          paused: false,
+          audioPart: -1,
+          partSession: {
+            completedParts,
+            stage: "hub",
+            lastCompletedPart,
+            returnTo: resolvedReturnTo,
+          },
+        })),
+      );
+      get().submit("manual");
+      return "combined";
+    }
+
+    set((state) =>
+      withSession(
+        state,
+        (s) => ({
+          ...s,
+          endsAt: null,
+          remainingMs: null,
+          paused: false,
+          audioPart: -1,
+          partSession: {
+            completedParts,
+            stage: "hub",
+            lastCompletedPart,
+            returnTo: resolvedReturnTo,
+          },
+        }),
+        { immediateCloud: true },
+      ),
+    );
+    return "checkpoint";
+  },
+
   openPartHub: () => {
     set((state) => {
       if (!state.session?.partSession || state.phase !== "running") return {};
@@ -1235,6 +1293,19 @@ export function hydrateStore(): void {
     const winner = pickNewerCandidate(filtered);
     applyRecoveredSession(prefs, winner?.session ?? null, winner?.persistent ?? false, pendingSubmission);
   })();
+}
+
+/**
+ * True when question `n` cannot be edited (exam finished or its part is locked in single-part mode).
+ */
+export function isQuestionLocked(state: Pick<State, "phase" | "session">, n: number): boolean {
+  if (state.phase === "finished") return true;
+  const session = state.session;
+  if (!session?.partSession || session.partSession.completedParts.length === 0) return false;
+  const owner = session.test.parts.find((p) =>
+    p.groups.some((g) => groupQuestionNumbers(g).includes(n)),
+  );
+  return Boolean(owner && session.partSession.completedParts.includes(owner.part));
 }
 
 /**

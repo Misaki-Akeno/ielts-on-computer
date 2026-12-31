@@ -9,8 +9,9 @@ import { reviewPayload } from "../lib/review";
 import { groupQuestionNumbers, testQuestionNumbers } from "../lib/schema";
 import { loadPaper, papers } from "../mcp/library";
 import { questionIndex, review } from "../mcp/analysis";
+import { analyzeActiveSessionPayload } from "../mcp/study";
 
-test("MCP negotiates over stdio from another workspace, exposes 10 read-only tools and handles invalid requests", async (t) => {
+test("MCP negotiates over stdio from another workspace, exposes 11 read-only tools and handles invalid requests", async (t) => {
   const client = new Client({ name: "ielts-test", version: "1.0.0" });
   const transport = new StdioClientTransport({
     command: process.execPath,
@@ -20,7 +21,7 @@ test("MCP negotiates over stdio from another workspace, exposes 10 read-only too
   t.after(async () => client.close());
   await client.connect(transport);
   const { tools } = await client.listTools();
-  assert.equal(tools.length, 10);
+  assert.equal(tools.length, 11);
   assert.ok(tools.every((tool) => tool.annotations?.readOnlyHint && !tool.annotations.openWorldHint));
   const toolNames = new Set(tools.map((t) => t.name));
   for (const expected of [
@@ -29,6 +30,7 @@ test("MCP negotiates over stdio from another workspace, exposes 10 read-only too
     "get_question",
     "get_passage",
     "review_answers",
+    "get_active_session",
     "list_attempts",
     "get_attempt",
     "get_mistakes",
@@ -148,7 +150,7 @@ test("remote Streamable HTTP /api/mcp enforces Bearer auth and serves tools/list
     );
     assert.equal(ok.status, 200);
     const payload = (await ok.json()) as { result?: { tools?: { name: string }[] } };
-    assert.equal(payload.result?.tools?.length, 10);
+    assert.equal(payload.result?.tools?.length, 11);
   } finally {
     if (prevToken === undefined) delete process.env.MCP_AUTH_TOKEN;
     else process.env.MCP_AUTH_TOKEN = prevToken;
@@ -199,4 +201,116 @@ test("review export covers the installed papers, grouped choices and single-answ
       );
     }
   }
+});
+
+test("analyzeActiveSessionPayload grades only completed or answered parts without spoiling remaining parts", async () => {
+  const empty = await analyzeActiveSessionPayload(null);
+  assert.equal(empty.hasActiveSession, false);
+
+  const mockPaper = {
+    formatVersion: 1 as const,
+    type: "listening" as const,
+    title: "Cambridge Mock Listening",
+    durationSeconds: 1800,
+    audio: [1, 2, 3, 4].map((p) => ({ part: p, url: `/a/p${p}.mp3` })),
+    parts: [1, 2, 3, 4].map((p) => ({
+      part: p,
+      heading: `Part ${p}`,
+      groups: [
+        {
+          type: "gap" as const,
+          questions: [
+            { n: (p - 1) * 2 + 1, prompt: `Q${(p - 1) * 2 + 1}` },
+            { n: (p - 1) * 2 + 2, prompt: `Q${(p - 1) * 2 + 2}` },
+          ],
+        },
+      ],
+    })),
+  };
+  const mockKey = {
+    formatVersion: 1 as const,
+    answers: {
+      "1": "alpha",
+      "2": "beta",
+      "3": "gamma",
+      "4": "delta",
+      "5": "epsilon",
+      "6": "zeta",
+      "7": "eta",
+      "8": "theta",
+    },
+  };
+  const loader = async () => ({ test: mockPaper, key: async () => mockKey });
+
+  // Day 1: single-part session completed Parts 1 & 3, started a draft answer on Part 2.
+  const singlePartPayload = {
+    attemptId: "att-day1",
+    paperId: "mock/test-1-listening",
+    startedAt: 1000,
+    updatedAt: 2000,
+    partSession: { completedParts: [1, 3], stage: "hub" as const, lastCompletedPart: 3 },
+    responses: {
+      1: "alpha",
+      2: "wrong-beta",
+      3: "draft-in-part-2",
+      5: "epsilon",
+      6: "zeta",
+    },
+    partTimeMs: { 1: 300_000, 3: 420_000 },
+    flagged: [2, 3],
+    highlights: [
+      { part: 1, area: "questions", start: 0, end: 5 },
+      { part: 2, area: "questions", start: 0, end: 5 },
+    ],
+    notes: [
+      { id: "n1", part: 1, area: "questions", start: 0, end: 5, text: "Check spelling" },
+      { id: "n2", part: 2, area: "questions", start: 0, end: 5, text: "Draft note" },
+    ],
+  };
+
+  const day1 = await analyzeActiveSessionPayload(singlePartPayload, {}, loader);
+  assert.equal(day1.hasActiveSession, true);
+  assert.equal(day1.mode, "single_part");
+  assert.deepEqual(day1.completedParts, [1, 3]);
+  assert.deepEqual(day1.reviewedParts, [1, 3]);
+  assert.deepEqual(day1.remainingParts, [2, 4]);
+  assert.equal(day1.total, 4);
+  assert.equal(day1.raw, 3);
+  assert.equal(day1.wrongCount, 1);
+  assert.deepEqual(
+    day1.questions.map((q) => q.n),
+    [1, 2, 5, 6],
+  );
+  // Notes, flags, and highlights from uncompleted Part 2 must not leak.
+  assert.deepEqual(day1.flagged, [2]);
+  assert.equal(day1.notes?.length, 1);
+  assert.equal(day1.notes?.[0].part, 1);
+  assert.equal(day1.highlightCount, 1);
+
+  const day1WrongOnly = await analyzeActiveSessionPayload(
+    singlePartPayload,
+    { onlyWrong: true },
+    loader,
+  );
+  assert.equal(day1WrongOnly.hasActiveSession, true);
+  assert.deepEqual(
+    day1WrongOnly.questions.map((q) => q.n),
+    [2],
+  );
+
+  // Regular full-exam mode without partSession defaults to parts that have answers.
+  const regularPayload = {
+    attemptId: "att-regular",
+    paperId: "mock/test-1-listening",
+    startedAt: 1000,
+    updatedAt: 2000,
+    responses: { 1: "alpha", 5: "wrong" },
+  };
+  const regular = await analyzeActiveSessionPayload(regularPayload, {}, loader);
+  assert.equal(regular.hasActiveSession, true);
+  assert.equal(regular.mode, "exam");
+  assert.deepEqual(regular.reviewedParts, [1, 3]);
+  assert.deepEqual(regular.remainingParts, [2, 4]);
+  assert.equal(regular.total, 4);
+  assert.equal(regular.raw, 1);
 });

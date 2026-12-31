@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
-import { listeningTime } from "@/lib/exam";
+import { listeningTime, partDisplayLabel } from "@/lib/exam";
 import {
   buildEmergencyDraftBackup,
   loadStudyOverview,
@@ -12,6 +12,7 @@ import {
 import { answeredSet, navEntries } from "@/lib/progress";
 import { useTestStore } from "@/lib/store";
 import { formatClock } from "@/lib/useTimer";
+import { PartialReviewModal } from "@/components/test/PartialReviewModal";
 
 export function HomeDashboard() {
   const router = useRouter();
@@ -24,10 +25,13 @@ export function HomeDashboard() {
   const pendingSubmission = useTestStore((s) => s.pendingSubmission);
   const retrySubmit = useTestStore((s) => s.retrySubmit);
   const resumeSavedSession = useTestStore((s) => s.resumeSavedSession);
+  const openPartHub = useTestStore((s) => s.openPartHub);
+  const convertToPartSession = useTestStore((s) => s.convertToPartSession);
   const reset = useTestStore((s) => s.reset);
   const retrySaveSession = useTestStore((s) => s.retrySaveSession);
 
   const [confirmDiscard, setConfirmDiscard] = useState(false);
+  const [showPartialReviewModal, setShowPartialReviewModal] = useState(false);
   const [summary, setSummary] = useState<{ exams: number; mistakes: number; pendingMistakes: number } | null>(
     null,
   );
@@ -58,9 +62,18 @@ export function HomeDashboard() {
 
   let remainingLabel = "不限时练习";
   if (hasUnfinished && session.partSession) {
-    const done = session.partSession.completedParts.length;
+    const doneParts = session.partSession.completedParts;
     const total = session.test.parts.length;
-    remainingLabel = `已完成 ${done}/${total} 个 ${session.test.type === "reading" ? "Passage" : "Part"} · 全部完成后合成完整成绩`;
+    const partNames = doneParts
+      .map((num) => {
+        const def = session.test.parts.find((p) => p.part === num);
+        return def ? partDisplayLabel(def, session.test.type) : `Part ${num}`;
+      })
+      .join("、");
+    remainingLabel =
+      doneParts.length > 0
+        ? `已完成 ${partNames}（${doneParts.length}/${total}）· 可立即复盘已完成部分`
+        : `已完成 0/${total} 个 ${session.test.type === "reading" ? "Passage" : "Part"} · 全部完成后合成完整成绩`;
   } else if (hasUnfinished && !session.practice) {
     if (session.test.type === "listening" && session.audioPart > 0) {
       const idx = session.test.audio?.findIndex((t) => t.part === session.audioPart) ?? 0;
@@ -216,6 +229,28 @@ export function HomeDashboard() {
                   放弃记录
                 </button>
               )}
+              {session.partSession && session.partSession.completedParts.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    resumeSavedSession();
+                    openPartHub();
+                    router.push("/test?review=1");
+                  }}
+                  className="rounded-lg border border-accent bg-bg px-4 py-2 text-sm font-semibold text-accent hover:bg-panel"
+                >
+                  复盘已完成部分
+                </button>
+              )}
+              {!session.partSession && !session.practice && session.test.parts.length > 1 && (
+                <button
+                  type="button"
+                  onClick={() => setShowPartialReviewModal(true)}
+                  className="rounded-lg border border-accent bg-bg px-4 py-2 text-sm font-semibold text-accent hover:bg-panel"
+                >
+                  阶段复盘
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => {
@@ -270,6 +305,22 @@ export function HomeDashboard() {
           </span>
         </Link>
       </section>
+      {showPartialReviewModal && hasUnfinished && session && (
+        <PartialReviewModal
+          session={session}
+          onClose={() => setShowPartialReviewModal(false)}
+          onConfirm={(selectedParts) => {
+            setShowPartialReviewModal(false);
+            resumeSavedSession();
+            const outcome = convertToPartSession(selectedParts, `/setup/${session.test.type}`);
+            if (outcome === "combined") {
+              router.push("/results");
+            } else if (outcome === "checkpoint") {
+              router.push("/test?review=1");
+            }
+          }}
+        />
+      )}
     </div>
   );
 }

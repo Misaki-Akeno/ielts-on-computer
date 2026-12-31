@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import { categoryLabel } from "@/lib/analytics";
 import { partDisplayLabel } from "@/lib/exam";
+import type { Test } from "@/lib/schema";
 import type { QuestionResult, ScoreReport } from "@/lib/scoring";
 import { useTestStore, type Session } from "@/lib/store";
 import { GroupView } from "@/components/questions/GroupView";
@@ -12,21 +13,29 @@ import { OptionsMenu } from "@/components/test/OptionsMenu";
 import { Passage } from "@/components/test/Passage";
 import { SplitPane } from "@/components/test/SplitPane";
 import { ReviewAudioPlayer } from "./ReviewAudioPlayer";
+import { ReviewCopy } from "./ReviewCopy";
 import { TranscriptPane } from "./TranscriptPane";
 
 export function ExamReviewPane({
   session,
   report,
+  reviewTest,
   selectedQuestion,
   mistakeNumbers,
+  backLabel = "← 返回成绩单",
+  modeLabel = "复盘模式",
   onSelectQuestion,
   onToggleMistake,
   onClose,
 }: {
   session: Session;
   report: ScoreReport;
+  /** Optional subset test (e.g. only completed parts of an unfinished exam) so uncompleted parts stay hidden. */
+  reviewTest?: Test;
   selectedQuestion: number;
   mistakeNumbers: Set<number>;
+  backLabel?: string;
+  modeLabel?: string;
   onSelectQuestion: (n: number) => void;
   onToggleMistake: (q: QuestionResult) => void;
   onClose: () => void;
@@ -35,7 +44,8 @@ export function ExamReviewPane({
   const [note, setNote] = useState<string | null>(null);
   const [showTranscript, setShowTranscript] = useState(true);
 
-  const { test, activePart } = session;
+  const test = reviewTest ?? session.test;
+  const { activePart } = session;
   const reading = test.type === "reading";
   const part = test.parts.find((p) => p.part === activePart) ?? test.parts[0];
   const hasTranscript = !reading && Boolean(part.transcript && part.transcript.length > 0);
@@ -97,10 +107,10 @@ export function ExamReviewPane({
       <header className="exam-header">
         <div className="exam-identity flex items-center gap-2">
           <button type="button" className="exam-tool" onClick={onClose}>
-            ← 返回成绩单
+            {backLabel}
           </button>
           <span className="hidden text-xs sm:inline" title={test.title}>
-            复盘模式 · {test.title}
+            {modeLabel} · {test.title}
           </span>
         </div>
 
@@ -137,6 +147,12 @@ export function ExamReviewPane({
               {showTranscript ? "隐藏原文" : "显示原文"}
             </button>
           )}
+          <ReviewCopy
+            test={test}
+            label="复制给 AI 解析"
+            copiedLabel="已复制 ✓"
+            compact
+          />
           <NotesButton
             onClick={() =>
               setNote(

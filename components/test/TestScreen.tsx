@@ -17,6 +17,7 @@ import { Modal } from "./Modal";
 import { NavBar } from "./NavBar";
 import { NotesPanel, NotesButton } from "./NotesPanel";
 import { OptionsMenu } from "./OptionsMenu";
+import { PartialReviewModal } from "./PartialReviewModal";
 import { PartSessionHub } from "./PartSessionHub";
 import { Passage } from "./Passage";
 import { SplitPane } from "./SplitPane";
@@ -25,6 +26,7 @@ import { AnnotationPane } from "./AnnotationPane";
 export function TestScreen() {
   const router = useRouter();
   const { hydrated, session, phase, resumeSavedSession } = useTestStore();
+  const [openHubReview, setOpenHubReview] = useState(false);
 
   useEffect(() => {
     if (!hydrated) return;
@@ -37,17 +39,30 @@ export function TestScreen() {
 
   if (!session || phase !== "running" || session.paused) return null;
   if (session.partSession?.stage === "hub") {
-    return <PartSessionHub session={session} />;
+    return (
+      <PartSessionHub
+        session={session}
+        initialReview={openHubReview}
+        onConsumedInitialReview={() => setOpenHubReview(false)}
+      />
+    );
   }
-  return <Exam session={session} />;
+  return <Exam session={session} onEnteredPartialReview={() => setOpenHubReview(true)} />;
 }
 
-function Exam({ session }: { session: Session }) {
+function Exam({
+  session,
+  onEnteredPartialReview,
+}: {
+  session: Session;
+  onEnteredPartialReview: () => void;
+}) {
   const router = useRouter();
   const { test, practice, partSession, activePart, activeQuestion, audioPart, volume, responses, endsAt } = session;
   const navigate = useTestStore((s) => s.navigate);
   const submit = useTestStore((s) => s.submit);
   const completeCurrentPart = useTestStore((s) => s.completeCurrentPart);
+  const convertToPartSession = useTestStore((s) => s.convertToPartSession);
   const openPartHub = useTestStore((s) => s.openPartHub);
   const reset = useTestStore((s) => s.reset);
   const setVolume = useTestStore((s) => s.setVolume);
@@ -59,7 +74,9 @@ function Exam({ session }: { session: Session }) {
   const forceTakeoverCloudSession = useTestStore((s) => s.forceTakeoverCloudSession);
   const dismissStorageError = useTestStore((s) => s.dismissStorageError);
   const { isFullscreen, supported, enter } = useFullscreen();
-  const [dialog, setDialog] = useState<"help" | "finish" | "complete-part" | "abandon" | "hide" | null>(null);
+  const [dialog, setDialog] = useState<
+    "help" | "finish" | "complete-part" | "partial-review" | "abandon" | "hide" | null
+  >(null);
   const [note, setNote] = useState<string | null>(null);
   const part = test.parts.find((p) => p.part === activePart) ?? test.parts[0];
   const reading = test.type === "reading";
@@ -266,6 +283,16 @@ function Exam({ session }: { session: Session }) {
           )}
           {!practice && !isSinglePart && (
             <>
+              {test.parts.length > 1 && (
+                <button
+                  type="button"
+                  className="exam-tool"
+                  onClick={() => setDialog("partial-review")}
+                  title="锁定已完成的 Part 并立即进入复盘模式，未完成部分可改天继续"
+                >
+                  阶段复盘
+                </button>
+              )}
               <button className="exam-tool" onClick={() => setDialog("help")}>
                 Help{" "}
                 <span className="help-badge" aria-hidden>
@@ -398,6 +425,11 @@ function Exam({ session }: { session: Session }) {
                   Full screen
                 </button>
               )}
+              {test.parts.length > 1 && (
+                <button className="exam-tool" onClick={() => setDialog("partial-review")}>
+                  锁定已完成 Part 并复盘
+                </button>
+              )}
               <button className="exam-tool" onClick={() => setDialog("finish")}>
                 End practice test early
               </button>
@@ -501,6 +533,19 @@ function Exam({ session }: { session: Session }) {
           当前已完成 <strong>{completedPartsCount}</strong> / {totalPartsCount} 个{" "}
           {reading ? "Passage" : "Part"}。放弃后，本次测试的所有作答、高亮与笔记将被清空，不会计入学习记录。
         </Modal>
+      )}
+      {dialog === "partial-review" && (
+        <PartialReviewModal
+          session={session}
+          onClose={() => setDialog(null)}
+          onConfirm={(selectedParts) => {
+            setDialog(null);
+            const outcome = convertToPartSession(selectedParts, `/setup/${test.type}`);
+            if (outcome === "checkpoint") {
+              onEnteredPartialReview();
+            }
+          }}
+        />
       )}
       {dialog === "hide" && <HiddenScreen onResume={() => setDialog(null)} />}
     </main>

@@ -3,7 +3,7 @@
 import { useState } from "react";
 import Image from "next/image";
 import { groupQuestionNumbers, placeholdersIn, type Group } from "@/lib/schema";
-import { NO_RESPONSES, NO_SELECTION, useTestStore } from "@/lib/store";
+import { isQuestionLocked, NO_RESPONSES, NO_SELECTION, useTestStore } from "@/lib/store";
 import { BodyBlock } from "./BodyBlock";
 import { ChoiceList, GapInput, Instructions, Judgment, LETTERS, QuestionShell } from "./parts";
 
@@ -99,11 +99,13 @@ function GroupBody({ group }: { group: Group }) {
 type MatchingGroup = Extract<Group, { type: "matching" }>;
 
 function Matching({ group }: { group: MatchingGroup }) {
+  const firstQ = group.questions[0].n;
+  const locked = useTestStore((s) => isQuestionLocked(s, firstQ));
   const responses = useTestStore((s) => s.session?.responses ?? NO_RESPONSES);
   const answer = useTestStore((s) => s.answer);
   const [chosen, choose] = useState("");
   const [over, setOver] = useState<number | null>(null);
-  const id = "match-" + group.questions[0].n;
+  const id = "match-" + firstQ;
   const grid = group.layout
     ? group.layout === "grid"
     : group.optionsTitle === "Paragraphs" || group.optionsTitle === "Map labels";
@@ -122,6 +124,7 @@ function Matching({ group }: { group: MatchingGroup }) {
   );
 
   function assign(n: number, key: string) {
+    if (locked) return;
     if (!group.options.some((option) => option.key === key)) return;
     if (!reusable) {
       const previous = group.questions.find((q) => q.n !== n && responses[q.n] === key);
@@ -156,6 +159,7 @@ function Matching({ group }: { group: MatchingGroup }) {
           type="button"
           aria-label={"Answer for question " + n + (selected ? ", " + selected.text : "")}
           onClick={() => {
+            if (locked) return;
             if (chosen) assign(n, chosen);
             else if (selected) answer(n, undefined);
           }}
@@ -265,6 +269,7 @@ function MultiSelect({ group }: { group: Extract<Group, { type: "mcq-multi" }> }
   const [from, to] = group.range;
   const numbers = Array.from({ length: to - from + 1 }, (_, i) => from + i);
 
+  const locked = useTestStore((s) => isQuestionLocked(s, from));
   const selected = useTestStore((s) => {
     const v = s.session?.responses[from];
     return Array.isArray(v) ? v : NO_SELECTION;
@@ -272,6 +277,7 @@ function MultiSelect({ group }: { group: Extract<Group, { type: "mcq-multi" }> }
   const answer = useTestStore((s) => s.answer);
 
   function toggle(letter: string) {
+    if (locked) return;
     const next = selected.includes(letter) ? selected.filter((l) => l !== letter) : [...selected, letter];
     // Ignore a click that would exceed the limit rather than silently
     // dropping an earlier choice.

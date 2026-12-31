@@ -568,6 +568,19 @@ export function SetupPage({ type }: { type: TestType }) {
                 </p>
               </div>
               <div className="flex flex-wrap items-center gap-2">
+                {(samePaperPartSession.partSession?.completedParts.length ?? 0) > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      resumeSavedSession();
+                      openPartHub();
+                      router.push("/test?review=1");
+                    }}
+                    className="rounded-lg border border-accent bg-bg px-3 py-1.5 text-xs font-semibold text-accent hover:bg-panel"
+                  >
+                    复盘已完成部分
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => {

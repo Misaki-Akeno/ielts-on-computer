@@ -22,6 +22,7 @@ After submission, **Copy for agent** on the Results page copies a compact JSON o
 | `get_question` | Supply `paperId` and `n`. Ask for `revealAnswer` when checking the key, or `includeImage` for a diagram. |
 | `get_passage` | Supply `paperId` and `part`. Optionally restrict to a list of 1-based paragraph `numbers`. |
 | `review_answers` | Check a subset or a full paper against the installed answer key. Returns totals by type, incorrect items and normalized matches. |
+| `get_active_session` | Inspect an unfinished in-progress exam from Neon and grade only completed parts (in single-part mode) or answered parts without spoiling remaining parts. |
 
 A partial review can be supplied directly.
 

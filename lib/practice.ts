@@ -55,12 +55,30 @@ export function selectPracticeQuestion(test: Test, n: number): Test | undefined 
  * question groups, passage, transcript, and matching audio track(s).
  */
 export function selectPracticePart(test: Test, partNumber: number): Test | undefined {
-  const part = test.parts.find((p) => p.part === partNumber);
-  if (!part) return undefined;
+  return selectPracticeParts(test, [partNumber]);
+}
+
+/**
+ * Extracts one or more Parts / Passages from a full test in ascending part order,
+ * preserving original passages, transcripts, question groups, and matching audio tracks.
+ */
+export function selectPracticeParts(test: Test, partNumbers: number[]): Test | undefined {
+  const wanted = new Set(partNumbers);
+  if (wanted.size === 0) return undefined;
+  const parts = test.parts
+    .filter((p) => wanted.has(p.part))
+    .slice()
+    .sort((a, b) => a.part - b.part);
+  if (parts.length === 0) return undefined;
+  const kept = new Set(parts.map((p) => p.part));
+  const audio =
+    test.audio?.length === 1
+      ? test.audio
+      : test.audio?.filter((track) => kept.has(track.part));
   return {
     ...test,
-    parts: [part],
-    audio: tracksForPart(test, part.part),
+    parts,
+    audio,
   };
 }
 

@@ -27,10 +27,11 @@ import {
 } from "../lib/paperHistory";
 import type { Course } from "../lib/library";
 import { buildMistakeItem } from "../components/results/ResultsScreen";
-import { practiceAnswerKey, selectSubsetTest } from "../lib/practice";
-import { AnswerKeySchema, TestSchema, testQuestionNumbers } from "../lib/schema";
+import { practiceAnswerKey, selectPracticeParts, selectSubsetTest } from "../lib/practice";
+import { reviewPayload } from "../lib/review";
+import { AnswerKeySchema, TestSchema, testQuestionNumbers, type Test } from "../lib/schema";
 import { score } from "../lib/scoring";
-import { useTestStore } from "../lib/store";
+import { isQuestionLocked, useTestStore } from "../lib/store";
 
 const json = (path: string) => JSON.parse(readFileSync(path, "utf8"));
 const demoReading = TestSchema.parse(json("public/samples/demo-reading.questions.json"));
@@ -673,5 +674,123 @@ test("loadAttemptSummaries queries /api/study/attempts with section filter", asy
     globalThis.fetch = origFetch;
     if (origWindow === undefined) delete (globalThis as { window?: unknown }).window;
     else (globalThis as { window?: unknown }).window = origWindow;
+  }
+});
+
+test("unfinished full exam can lock parts 1 & 3 for immediate review, isolate audio/copy payload, and combine with 2 & 4 later", () => {
+  const fourPartTest: Test = {
+    formatVersion: 1,
+    type: "listening",
+    title: "4-Part Split Study Listening",
+    durationSeconds: 1800,
+    audio: [1, 2, 3, 4].map((p) => ({ part: p, url: `/audio/p${p}.mp3` })),
+    parts: [1, 2, 3, 4].map((p) => ({
+      part: p,
+      heading: `Part ${p}`,
+      groups: [
+        {
+          type: "gap" as const,
+          questions: [
+            { n: (p - 1) * 2 + 1, prompt: `Q${(p - 1) * 2 + 1}` },
+            { n: (p - 1) * 2 + 2, prompt: `Q${(p - 1) * 2 + 2}` },
+          ],
+        },
+      ],
+    })),
+  };
+  const fourPartKey = AnswerKeySchema.parse({
+    formatVersion: 1,
+    answers: {
+      "1": "a1",
+      "2": "a2",
+      "3": "a3",
+      "4": "a4",
+      "5": "a5",
+      "6": "a6",
+      "7": "a7",
+      "8": "a8",
+    },
+  });
+
+  const api = useTestStore.getState();
+  try {
+    // Start a regular full exam, answer Parts 1 & 3, then convert to partial review mode.
+    api.start(fourPartTest, fourPartKey, undefined, [100, 100, 100, 100], 0.8, "cambridge-20/test-1-listening");
+    const originalAttemptId = useTestStore.getState().session!.attemptId;
+    api.answer(1, "a1");
+    api.answer(2, "wrong");
+    api.answer(5, "a5");
+    api.answer(6, "a6");
+    api.addHighlightRange("questions", 0, 4);
+
+    const outcome = useTestStore.getState().convertToPartSession([3, 1], "/setup/listening");
+    assert.equal(outcome, "checkpoint");
+
+    let st = useTestStore.getState();
+    assert.equal(st.phase, "running");
+    assert.equal(st.session?.attemptId, originalAttemptId);
+    assert.equal(st.session?.endsAt, null);
+    assert.equal(st.session?.audioPart, -1);
+    assert.deepEqual(st.session?.partSession?.completedParts, [1, 3]);
+    assert.equal(st.session?.partSession?.stage, "hub");
+    assert.equal(st.session?.highlights.length, 1);
+
+    // Locked status: Parts 1 & 3 are read-only; Parts 2 & 4 remain unlocked.
+    assert.equal(isQuestionLocked(st, 1), true);
+    assert.equal(isQuestionLocked(st, 5), true);
+    assert.equal(isQuestionLocked(st, 3), false);
+    assert.equal(isQuestionLocked(st, 7), false);
+
+    // Partial review subset test isolates ONLY Parts 1 & 3 and their audio tracks & AI copy payload.
+    const completedSubset = selectPracticeParts(st.session!.test, st.session!.partSession!.completedParts)!;
+    assert.deepEqual(
+      completedSubset.parts.map((p) => p.part),
+      [1, 3],
+    );
+    assert.deepEqual(
+      completedSubset.audio?.map((t) => t.part),
+      [1, 3],
+    );
+    assert.deepEqual(testQuestionNumbers(completedSubset), [1, 2, 5, 6]);
+    const copied = reviewPayload(st.session!.paperId!, completedSubset, st.session!.responses);
+    assert.deepEqual(
+      copied.answers.map((a) => a.n),
+      [1, 2, 5, 6],
+    );
+
+    // Adding a mistake on Day 1 uses the same attemptId, so finishing on Day 2 won't double-count wrongCount.
+    const day1Report = score(completedSubset, practiceAnswerKey(fourPartKey, completedSubset), st.session!.responses);
+    const wrongQ2 = day1Report.questions.find((q) => q.n === 2)!;
+    const mistakeDay1 = buildMistakeItem(st.session!, wrongQ2, null);
+    assert.equal(mistakeDay1.wrongCount, 1);
+
+    // Day 2: complete Parts 2 & 4 -> auto-combines into 1 full attempt with the exact same attemptId.
+    assert.equal(useTestStore.getState().selectPartToWork(2), true);
+    useTestStore.getState().answer(3, "a3");
+    useTestStore.getState().answer(4, "a4");
+    assert.equal(useTestStore.getState().completeCurrentPart(), "checkpoint");
+
+    assert.equal(useTestStore.getState().selectPartToWork(4), true);
+    useTestStore.getState().answer(7, "a7");
+    useTestStore.getState().answer(8, "a8");
+    assert.equal(useTestStore.getState().completeCurrentPart(), "combined");
+
+    st = useTestStore.getState();
+    assert.equal(st.phase, "finished");
+    assert.equal(st.session?.attemptId, originalAttemptId);
+    assert.equal(st.report?.raw, 7);
+    assert.equal(st.report?.total, 8);
+
+    // Re-adding Q2 on Day 2 deduplicates by attemptId.
+    const mistakeDay2 = buildMistakeItem(st.session!, st.report!.questions.find((q) => q.n === 2)!, mistakeDay1);
+    assert.equal(mistakeDay2.wrongCount, 1);
+
+    // Converting with ALL parts selected submits immediately.
+    api.start(fourPartTest, fourPartKey, undefined, [], 0.8, "cambridge-20/test-2-listening");
+    api.answer(1, "a1");
+    assert.equal(useTestStore.getState().convertToPartSession([1, 2, 3, 4]), "combined");
+    assert.equal(useTestStore.getState().phase, "finished");
+  } finally {
+    api.reset();
   }
 });

@@ -2,7 +2,7 @@
 
 import { questionRange } from "@/lib/exam";
 import type { Group } from "@/lib/schema";
-import { useTestStore } from "@/lib/store";
+import { isQuestionLocked, useTestStore } from "@/lib/store";
 
 export const LETTERS = "ABCDEFGHIJKLMNOPQRSTUVWXYZ".split("");
 
@@ -126,7 +126,7 @@ export function Instructions({ group, numbers }: { group: Group; numbers: number
 /** A short-answer input. Shared by standalone gaps and `{{n}}` placeholders. */
 export function GapInput({ n, inline }: { n: number; inline?: boolean }) {
   const active = useTestStore((s) => s.session?.activeQuestion === n);
-  const finished = useTestStore((s) => s.phase === "finished");
+  const locked = useTestStore((s) => isQuestionLocked(s, n));
   const value = useTestStore((s) => {
     const v = s.session?.responses[n];
     return typeof v === "string" ? v : "";
@@ -142,12 +142,14 @@ export function GapInput({ n, inline }: { n: number; inline?: boolean }) {
       <input
         type="text"
         placeholder={inline ? String(n) : undefined}
-        autoFocus={!finished && active && inline}
-        readOnly={finished}
+        autoFocus={!locked && active && inline}
+        readOnly={locked}
         data-active={active}
         aria-label={`Answer for question ${n}`}
         value={value}
-        onChange={(e) => answer(n, e.target.value)}
+        onChange={(e) => {
+          if (!locked) answer(n, e.target.value);
+        }}
         autoComplete="off"
         autoCapitalize="off"
         autoCorrect="off"
@@ -160,6 +162,7 @@ export function GapInput({ n, inline }: { n: number; inline?: boolean }) {
 
 /** Radio group used by mcq, tf-ng and yn-ng. */
 export function ChoiceList({ n, options, lettered }: { n: number; options: string[]; lettered: boolean }) {
+  const locked = useTestStore((s) => isQuestionLocked(s, n));
   const selected = useTestStore((s) => {
     const v = s.session?.responses[n];
     return typeof v === "string" ? v : "";
@@ -177,7 +180,7 @@ export function ChoiceList({ n, options, lettered }: { n: number; options: strin
             onClick={(e) => {
               if (!window.getSelection()?.isCollapsed) e.preventDefault();
             }}
-            className={`flex cursor-pointer items-start gap-2.5 rounded px-2.5 py-1.5 ${
+            className={`flex ${locked ? "cursor-default" : "cursor-pointer"} items-start gap-2.5 rounded px-2.5 py-1.5 ${
               checked ? "bg-[var(--bg-panel)]" : ""
             } `}
           >
@@ -186,7 +189,9 @@ export function ChoiceList({ n, options, lettered }: { n: number; options: strin
               name={`q-${n}`}
               value={value}
               checked={checked}
-              onChange={() => answer(n, value)}
+              onChange={() => {
+                if (!locked) answer(n, value);
+              }}
               className="mt-1"
             />
             {lettered && <span className="font-semibold">{value}</span>}

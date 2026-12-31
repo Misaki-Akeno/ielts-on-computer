@@ -9,8 +9,29 @@ import {
   type MistakeStatus,
   type QuestionCategory,
 } from "../lib/analytics";
-import { dbGetAttempt, dbListAttempts, dbListMistakes, isDatabaseConfigured } from "../lib/db";
-import { groupQuestionNumbers, type TestType } from "../lib/schema";
+import {
+  dbGetActiveSessionRecord,
+  dbGetAttempt,
+  dbListAttempts,
+  dbListMistakes,
+  isDatabaseConfigured,
+} from "../lib/db";
+import {
+  practiceAnswerKey,
+  selectPracticePart,
+  selectPracticeParts,
+  selectSubsetTest,
+} from "../lib/practice";
+import { answeredSet } from "../lib/progress";
+import {
+  groupQuestionNumbers,
+  parseAnswerKey,
+  parseTest,
+  type AnswerKey,
+  type Test,
+  type TestType,
+} from "../lib/schema";
+import { score, type ResponseMap } from "../lib/scoring";
 import { loadPaper, papers, RequestError } from "./library";
 
 function requireDb(): void {
@@ -19,6 +40,270 @@ function requireDb(): void {
       "Study database (Neon PostgreSQL) is not configured in this environment. Set DATABASE_URL to query personal attempts and mistakes.",
     );
   }
+}
+
+type ActiveSessionPayloadShape = {
+  attemptId?: string;
+  paperId?: string;
+  paperTitle?: string;
+  paperType?: TestType;
+  startedAt?: number;
+  updatedAt?: number;
+  partTimeMs?: Record<string, number>;
+  partSession?: {
+    completedParts?: number[];
+    stage?: "working" | "hub";
+    lastCompletedPart?: number;
+  };
+  practice?: {
+    mode?: "question" | "redo";
+  };
+  subsetQuestionNumbers?: number[];
+  responses?: ResponseMap;
+  flagged?: number[];
+  highlights?: { part: number; area: string; start: number; end: number }[];
+  notes?: { id: string; part: number; area: string; start: number; end: number; text: string }[];
+  test?: unknown;
+  key?: unknown;
+};
+
+/**
+ * Pure helper that grades ONLY the completed (or answered) parts of an unfinished
+ * active session so learners can get explanations on Day 1 without spoiling remaining parts.
+ */
+export async function analyzeActiveSessionPayload(
+  rawPayload: unknown,
+  args: {
+    parts?: number[];
+    onlyWrong?: boolean;
+    includeNotes?: boolean;
+  } = {},
+  paperLoader: (paperId: string) => Promise<{ test: Test; key: () => Promise<AnswerKey> }> = loadPaper,
+) {
+  if (!rawPayload || typeof rawPayload !== "object") {
+    return {
+      hasActiveSession: false as const,
+      message: "No active in-progress exam session found.",
+    };
+  }
+
+  const payload = rawPayload as ActiveSessionPayloadShape;
+  let test: Test | null = null;
+  let key: AnswerKey | null = null;
+
+  if (payload.test && payload.key) {
+    const parsedTest = parseTest(payload.test);
+    const parsedKey = parseAnswerKey(payload.key);
+    if (parsedTest.ok && parsedKey.ok) {
+      test = parsedTest.value;
+      key = parsedKey.value;
+    }
+  }
+
+  if ((!test || !key) && payload.paperId) {
+    const loaded = await paperLoader(payload.paperId);
+    test = loaded.test;
+    key = await loaded.key();
+    if (Array.isArray(payload.subsetQuestionNumbers) && payload.subsetQuestionNumbers.length > 0) {
+      const subset = selectSubsetTest(test, payload.subsetQuestionNumbers);
+      if (subset) {
+        test = subset;
+        key = practiceAnswerKey(key, subset);
+      }
+    }
+  }
+
+  if (!test || !key) {
+    throw new RequestError(
+      "Active session was found, but its paper files could not be loaded for grading.",
+    );
+  }
+
+  const responses: ResponseMap = payload.responses ?? {};
+  const allParts = test.parts.map((p) => p.part).sort((a, b) => a - b);
+  const validPartSet = new Set(allParts);
+
+  const completedParts = Array.from(
+    new Set((payload.partSession?.completedParts ?? []).filter((p) => validPartSet.has(p))),
+  ).sort((a, b) => a - b);
+
+  const answeredParts = allParts.filter((partNum) => {
+    const partTest = selectPracticePart(test!, partNum);
+    return partTest ? answeredSet(partTest, responses).size > 0 : false;
+  });
+
+  let reviewedParts: number[];
+  if (args.parts && args.parts.length > 0) {
+    reviewedParts = Array.from(new Set(args.parts.filter((p) => validPartSet.has(p)))).sort(
+      (a, b) => a - b,
+    );
+    if (reviewedParts.length === 0) {
+      throw new RequestError(
+        `None of the requested parts (${args.parts.join(", ")}) exist in this paper. Valid parts: ${allParts.join(", ")}.`,
+      );
+    }
+  } else if (payload.partSession) {
+    reviewedParts = completedParts;
+  } else {
+    reviewedParts = answeredParts;
+  }
+
+  const doneReference = new Set(payload.partSession ? completedParts : reviewedParts);
+  const remainingParts = allParts.filter((p) => !doneReference.has(p));
+  const mode = payload.partSession
+    ? "single_part"
+    : payload.practice?.mode === "redo"
+      ? "redo"
+      : payload.practice
+        ? "practice"
+        : "exam";
+
+  const updatedAt = payload.updatedAt ?? payload.startedAt ?? Date.now();
+
+  if (reviewedParts.length === 0) {
+    return {
+      hasActiveSession: true as const,
+      status: "in_progress" as const,
+      mode,
+      attemptId: payload.attemptId ?? null,
+      paperId: payload.paperId ?? null,
+      title: test.title,
+      type: test.type,
+      startedAt: payload.startedAt ?? null,
+      updatedAt,
+      updatedAtIso: new Date(updatedAt).toISOString(),
+      completedParts,
+      answeredParts,
+      remainingParts,
+      reviewedParts: [] as number[],
+      raw: 0,
+      total: 0,
+      wrongCount: 0,
+      parts: [] as { part: number; correct: number; total: number; timeSeconds: number }[],
+      byCategory: [] as {
+        category: QuestionCategory;
+        label: string;
+        correct: number;
+        total: number;
+        wrong: number;
+        accuracy: number;
+      }[],
+      questions: [] as (ReturnType<typeof score>["questions"][number] & {
+        categoryLabel?: string;
+      })[],
+      ...(args.includeNotes !== false && {
+        flagged: [] as number[],
+        notes: [] as NonNullable<ActiveSessionPayloadShape["notes"]>,
+        highlightCount: 0,
+      }),
+      message: payload.partSession
+        ? "Active single-part session has no completed parts yet. Complete a part first (or specify `parts` explicitly) to review it."
+        : "Active exam session has no answered parts yet.",
+    };
+  }
+
+  const reviewedTest = selectPracticeParts(test, reviewedParts)!;
+  const reviewedKey = practiceAnswerKey(key, reviewedTest);
+  const report = score(reviewedTest, reviewedKey, responses);
+  const reviewedPartSet = new Set(reviewedParts);
+  const reviewedQuestionSet = new Set(report.questions.map((q) => q.n));
+
+  const partTimeMs = payload.partTimeMs ?? {};
+  const partsSummary = report.parts.map((p) => ({
+    part: p.part,
+    correct: p.correct,
+    total: p.total,
+    timeSeconds: Math.round((Number(partTimeMs[String(p.part)] ?? 0) || 0) / 1000),
+  }));
+
+  const categoryMap = new Map<QuestionCategory, { total: number; correct: number }>();
+  for (const q of report.questions) {
+    const cat: QuestionCategory =
+      q.questionType ??
+      (q.groupType === "tf-ng" || q.groupType === "yn-ng"
+        ? "judgment"
+        : q.groupType === "mcq-multi"
+          ? "mcq_multi"
+          : q.groupType);
+    const entry = categoryMap.get(cat) ?? { total: 0, correct: 0 };
+    entry.total += 1;
+    if (q.correct) entry.correct += 1;
+    categoryMap.set(cat, entry);
+  }
+  const byCategory = [...categoryMap.entries()]
+    .map(([category, { total, correct }]) => ({
+      category,
+      label: QUESTION_CATEGORY_LABELS[category],
+      correct,
+      total,
+      wrong: total - correct,
+      accuracy: total > 0 ? Math.round((correct / total) * 100) : 0,
+    }))
+    .sort((a, b) => a.accuracy - b.accuracy || b.wrong - a.wrong);
+
+  const questions = (args.onlyWrong ? report.questions.filter((q) => !q.correct) : report.questions).map(
+    (q) => ({
+      ...q,
+      categoryLabel: q.questionType ? QUESTION_CATEGORY_LABELS[q.questionType] : undefined,
+    }),
+  );
+
+  const includeNotes = args.includeNotes !== false;
+  const notes = includeNotes
+    ? (payload.notes ?? []).filter(
+        (n) => reviewedPartSet.has(n.part) && typeof n.text === "string" && n.text.trim().length > 0,
+      )
+    : undefined;
+  const flagged = includeNotes
+    ? (payload.flagged ?? []).filter((n) => reviewedQuestionSet.has(n))
+    : undefined;
+  const highlightCount = includeNotes
+    ? (payload.highlights ?? []).filter((h) => reviewedPartSet.has(h.part)).length
+    : undefined;
+
+  return {
+    hasActiveSession: true as const,
+    status: "in_progress" as const,
+    mode,
+    attemptId: payload.attemptId ?? null,
+    paperId: payload.paperId ?? null,
+    title: test.title,
+    type: test.type,
+    startedAt: payload.startedAt ?? null,
+    updatedAt,
+    updatedAtIso: new Date(updatedAt).toISOString(),
+    completedParts,
+    answeredParts,
+    remainingParts,
+    reviewedParts,
+    raw: report.raw,
+    total: report.total,
+    wrongCount: report.total - report.raw,
+    parts: partsSummary,
+    byCategory,
+    questions,
+    ...(includeNotes && {
+      flagged,
+      notes,
+      highlightCount,
+    }),
+  };
+}
+
+export async function getActiveSessionTool(args: {
+  parts?: number[];
+  onlyWrong?: boolean;
+  includeNotes?: boolean;
+}) {
+  requireDb();
+  const rec = await dbGetActiveSessionRecord();
+  if (!rec?.payload) {
+    return {
+      hasActiveSession: false as const,
+      message: "No active in-progress exam session found.",
+    };
+  }
+  return analyzeActiveSessionPayload(rec.payload, args);
 }
 
 export async function listAttemptsTool(args: {
